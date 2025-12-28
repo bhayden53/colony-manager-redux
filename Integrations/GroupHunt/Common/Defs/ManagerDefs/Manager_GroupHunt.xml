@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Defs>
+    <ColonyManagerRedux.ManagerDef>
+        <defName>CM_GroupHuntManager</defName>
+        <order>310</order>
+        <managerJobClass>ColonyManagerRedux.GroupHunt.Core.ManagerJob_GroupHunt</managerJobClass>
+        <managerSettingsClass>ColonyManagerRedux.GroupHunt.Core.ManagerSettings_GroupHunt</managerSettingsClass>
+        <managerTabClass>ColonyManagerRedux.GroupHunt.Core.ManagerTab_GroupHunt</managerTabClass>
+        <iconPath>UI/Icons/CMR_Hunting</iconPath>
+        <label>group hunt</label>
+        <jobComps>
+            <li Class="ColonyManagerRedux.CompProperties_ManagerJobHistory">
+                <workerClass>ColonyManagerRedux.GroupHunt.Core.ManagerJob_GroupHunt+History</workerClass>
+                <chapters>
+                    <li>CM_HistoryStock</li>
+                    <li>CM_HistoryCorpses</li>
+                    <li>CM_HistoryDesignated</li>
+                </chapters>
+            </li>
+        </jobComps>
+    </ColonyManagerRedux.ManagerDef>
+</Defs>

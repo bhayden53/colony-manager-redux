@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <UseLaboratory>true</UseLaboratory>
+        <RootNamespace>ColonyManagerRedux.GroupHunt</RootNamespace>
+        <AssemblyName>ColonyManagerRedux.GroupHunt</AssemblyName>
+        <OutputPath>../../Integrations/GroupHunt/$(RimWorldVersion)/Assemblies</OutputPath>
+    </PropertyGroup>
+    <ItemGroup>
+        <!-- Publicize entire assembly to access internal types -->
+        <Publicize Include="jRW_GroupHunt" />
+        <Publicize Include="Assembly-CSharp:Verse.Gizmo.disabled" />
+    </ItemGroup>
+    <ItemGroup>
+        <ProjectReference Include="..\ColonyManagerRedux\ColonyManagerRedux.csproj">
+            <CopyLocal>False</CopyLocal>
+            <Private>false</Private>
+        </ProjectReference>
+        <ProjectReference Include="..\ColonyManagerRedux.Managers\ColonyManagerRedux.Managers.csproj">
+            <CopyLocal>False</CopyLocal>
+            <Private>false</Private>
+        </ProjectReference>
+        <Reference Include="jRW_GroupHunt">
+            <HintPath>$(RimWorldSteamWorkshopFolderPath)\3529577461\Assemblies\jRW_GroupHunt.dll</HintPath>
+            <CopyLocal>False</CopyLocal>
+            <Private>false</Private>
+        </Reference>
+    </ItemGroup>
+</Project>

@@ -6,6 +6,8 @@
         <li IfModActive="Mlie.AnimalGenetics">Integrations/AnimalGenetics/Common</li>
         <li IfModActive="seekiworksmod.no17">Integrations/AAAA/1.5</li>
         <li IfModActive="seekiworksmod.no17">Integrations/AAAA/Common</li>
+        <li IfModActive="com.JimmSlimm.GroupHunt">Integrations/GroupHunt/1.5</li>
+        <li IfModActive="com.JimmSlimm.GroupHunt">Integrations/GroupHunt/Common</li>
     </v1.5>
     <v1.6>
         <li>Common</li>
@@ -14,5 +16,7 @@
         <li IfModActive="Mlie.AnimalGenetics">Integrations/AnimalGenetics/Common</li>
         <li IfModActive="seekiworksmod.no17">Integrations/AAAA/1.6</li>
         <li IfModActive="seekiworksmod.no17">Integrations/AAAA/Common</li>
+        <li IfModActive="com.JimmSlimm.GroupHunt">Integrations/GroupHunt/1.6</li>
+        <li IfModActive="com.JimmSlimm.GroupHunt">Integrations/GroupHunt/Common</li>
     </v1.6>
 </loadFolders>

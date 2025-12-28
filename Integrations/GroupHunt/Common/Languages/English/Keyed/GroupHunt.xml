@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+    <!-- ManagerTab_GroupHunt -->
+    <ColonyManagerRedux.GroupHunt.TargetCount>{0} in storage, {1} in corpses, {2} tagged ({3})</ColonyManagerRedux.GroupHunt.TargetCount>
+    <ColonyManagerRedux.GroupHunt.TargetCountTooltip>Currently {0} {3} in storage.\n{1} expected from corpses.\n{2} expected from animals tagged for group hunt.</ColonyManagerRedux.GroupHunt.TargetCountTooltip>
+
+    <!-- Hunt trigger settings -->
+    <ColonyManagerRedux.GroupHunt.HuntTrigger>Hunt trigger</ColonyManagerRedux.GroupHunt.HuntTrigger>
+    <ColonyManagerRedux.GroupHunt.AutoTriggerHunts>Auto-trigger hunts</ColonyManagerRedux.GroupHunt.AutoTriggerHunts>
+    <ColonyManagerRedux.GroupHunt.AutoTriggerHunts.Tip>When enabled, hunts will be automatically triggered when animals are tagged and conditions are favorable (good weather and daylight).</ColonyManagerRedux.GroupHunt.AutoTriggerHunts.Tip>
+    <ColonyManagerRedux.GroupHunt.MinAccuracyThreshold>Min weather accuracy: {0}</ColonyManagerRedux.GroupHunt.MinAccuracyThreshold>
+    <ColonyManagerRedux.GroupHunt.MinAccuracyThreshold.Tip>Minimum weather accuracy multiplier required to trigger a hunt. Higher values mean hunts only start in better weather conditions (clear skies). Lower values allow hunting in worse conditions (fog, rain).</ColonyManagerRedux.GroupHunt.MinAccuracyThreshold.Tip>
+    <ColonyManagerRedux.GroupHunt.MinDaylightThreshold>Min daylight: {0}</ColonyManagerRedux.GroupHunt.MinDaylightThreshold>
+    <ColonyManagerRedux.GroupHunt.MinDaylightThreshold.Tip>Minimum daylight (sky glow) required to trigger a hunt. Higher values restrict hunts to brighter parts of the day. Lower values allow hunting in dim conditions.</ColonyManagerRedux.GroupHunt.MinDaylightThreshold.Tip>
+
+    <!-- ManagerJob_GroupHunt Logs -->
+    <ColonyManagerRedux.GroupHunt.Logs.TaggedAnimal>Tagged {0} for group hunt</ColonyManagerRedux.GroupHunt.Logs.TaggedAnimal>
+    <ColonyManagerRedux.GroupHunt.Logs.UntaggedAnimal>Untagged {0} from group hunt</ColonyManagerRedux.GroupHunt.Logs.UntaggedAnimal>
+    <ColonyManagerRedux.GroupHunt.Logs.TaggedForHunt>Tagged {0} for group hunt (expected yield: {1}, total: {2}/{3})</ColonyManagerRedux.GroupHunt.Logs.TaggedForHunt>
+    <ColonyManagerRedux.GroupHunt.Logs.CleanedAreaTags>Cleaned {0} tags outside hunting area</ColonyManagerRedux.GroupHunt.Logs.CleanedAreaTags>
+    <ColonyManagerRedux.GroupHunt.Logs.NoMapComponent>Group Hunt mod component not found on map</ColonyManagerRedux.GroupHunt.Logs.NoMapComponent>
+    <ColonyManagerRedux.GroupHunt.Logs.TriggeredHunt>Triggered group hunt</ColonyManagerRedux.GroupHunt.Logs.TriggeredHunt>
+</LanguageData>
