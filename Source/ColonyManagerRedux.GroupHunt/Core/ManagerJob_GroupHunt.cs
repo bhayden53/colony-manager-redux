@@ -99,6 +99,9 @@ internal sealed class ManagerJob_GroupHunt : ManagerJob<ManagerSettings_GroupHun
     public bool SyncFilterAndAllowed = true;
 
     // Hunt triggering settings
+    private const int TicksBetweenHuntChecks = 5000; // ~2 in-game hours
+    private int _lastHuntCheckTick = -1;
+
     private bool _autoTriggerHunts = true;
     public ref bool AutoTriggerHunts => ref _autoTriggerHunts;
     private float _minAccuracyThreshold = 0.8f;
@@ -267,6 +270,30 @@ internal sealed class ManagerJob_GroupHunt : ManagerJob<ManagerSettings_GroupHun
         AllowedAnimals.Select(pk => pk.LabelCap.Resolve());
 
     public override WorkTypeDef? WorkTypeDef => DefDatabase<WorkTypeDef>.GetNamedSilentFail("jRW_GroupHunt_Work");
+
+    public override void Tick()
+    {
+        base.Tick();
+
+        if (!_autoTriggerHunts || !IsManaged || IsSuspended)
+        {
+            return;
+        }
+
+        var currentTick = Find.TickManager.TicksGame;
+        if (_lastHuntCheckTick >= 0 &&
+            currentTick - _lastHuntCheckTick < TicksBetweenHuntChecks)
+        {
+            return;
+        }
+
+        _lastHuntCheckTick = currentTick;
+
+        if (HasTaggedAnimals())
+        {
+            TryTriggerHunt();
+        }
+    }
 
     public override void CleanUp(ManagerLog? jobLog = null)
     {
@@ -732,6 +759,7 @@ internal sealed class ManagerJob_GroupHunt : ManagerJob<ManagerSettings_GroupHun
         target.RaceProps.Animal
         && target.Map == Manager.map
         && !target.health.Dead
+        && target.ageTracker.CurLifeStageIndex >= 2
         && AllowedAnimals.Contains(target.kindDef)
         && target.Spawned
         && !IsTaggedForGroupHunt(target)
