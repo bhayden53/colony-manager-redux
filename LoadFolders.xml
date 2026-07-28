@@ -18,5 +18,6 @@
         <li IfModActive="seekiworksmod.no17">Integrations/AAAA/Common</li>
         <li IfModActive="com.JimmSlimm.GroupHunt">Integrations/GroupHunt/1.6</li>
         <li IfModActive="com.JimmSlimm.GroupHunt">Integrations/GroupHunt/Common</li>
+        <li IfModActive="ilyvion.rimtestredux">Tests/1.6</li>
     </v1.6>
 </loadFolders>

@@ -3,6 +3,12 @@
         <UseLaboratory>true</UseLaboratory>
         <RootNamespace>ColonyManagerRedux.Tests</RootNamespace>
         <AssemblyName>ColonyManagerRedux.Tests</AssemblyName>
+        <!--
+            Output goes to its own load folder, which LoadFolders.xml only activates when
+            RimTest Redux is running; putting it in the main Assemblies folder makes RimWorld
+            always load it, which breaks startup when RimTestRedux.dll isn't around to resolve.
+        -->
+        <OutputPath>../../Tests/$(RimWorldVersion)/Assemblies</OutputPath>
     </PropertyGroup>
     <!--
         Dev-only test assembly, built and run in-game via RimTest Redux (see
