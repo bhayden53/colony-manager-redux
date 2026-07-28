@@ -33,6 +33,8 @@
     <ColonyManagerRedux.Livestock.AvoidCullingShearable>Avoid culling shearable animals close to producing</ColonyManagerRedux.Livestock.AvoidCullingShearable>
     <ColonyManagerRedux.Livestock.AvoidCullingShearable.Tip>Should shearable animals past a certain threshold be protected from culling?</ColonyManagerRedux.Livestock.AvoidCullingShearable.Tip>
     <ColonyManagerRedux.Livestock.AvoidCullingShearableThreshold>Don't cull above {0} wool progress</ColonyManagerRedux.Livestock.AvoidCullingShearableThreshold>
+    <ColonyManagerRedux.Livestock.AvoidCullingNamed>Named</ColonyManagerRedux.Livestock.AvoidCullingNamed>
+    <ColonyManagerRedux.Livestock.AvoidCullingNamed.Tip>Should animals with a real (non-numerical) name be protected from culling?</ColonyManagerRedux.Livestock.AvoidCullingNamed.Tip>
     <ColonyManagerRedux.Livestock.TameMore>Auto-designate animals to be tamed</ColonyManagerRedux.Livestock.TameMore>
     <ColonyManagerRedux.Livestock.TameMore.Tip>Should the manager designate wild animals to be tamed?</ColonyManagerRedux.Livestock.TameMore.Tip>
     <ColonyManagerRedux.Livestock.TamePastTargets>Tame animals even when targets are met</ColonyManagerRedux.Livestock.TamePastTargets>
@@ -69,6 +71,7 @@
     <ColonyManagerRedux.Livestock.AreaRestrictionsHeader>Area restrictions</ColonyManagerRedux.Livestock.AreaRestrictionsHeader>
     <ColonyManagerRedux.Livestock.TrainingHeader>Training</ColonyManagerRedux.Livestock.TrainingHeader>
     <ColonyManagerRedux.Livestock.CullingHeader>Culling</ColonyManagerRedux.Livestock.CullingHeader>
+    <ColonyManagerRedux.Livestock.CullingExceptionsHeader>Culling exceptions</ColonyManagerRedux.Livestock.CullingExceptionsHeader>
     <ColonyManagerRedux.Livestock.TamingHeader>Taming</ColonyManagerRedux.Livestock.TamingHeader>
     <ColonyManagerRedux.Livestock.AnimalIsDesignatedFor>The animal is designated for {0}</ColonyManagerRedux.Livestock.AnimalIsDesignatedFor>
     <ColonyManagerRedux.Livestock.Tame>tame</ColonyManagerRedux.Livestock.Tame>
@@ -129,6 +132,7 @@
     <ColonyManagerRedux.Livestock.ManagerSettings.DefaultTargetCountsHeader>Default target counts</ColonyManagerRedux.Livestock.ManagerSettings.DefaultTargetCountsHeader>
     <ColonyManagerRedux.Livestock.ManagerSettings.DefaultTamingHeader>Default taming</ColonyManagerRedux.Livestock.ManagerSettings.DefaultTamingHeader>
     <ColonyManagerRedux.Livestock.ManagerSettings.DefaultCullingHeader>Default culling</ColonyManagerRedux.Livestock.ManagerSettings.DefaultCullingHeader>
+    <ColonyManagerRedux.Livestock.ManagerSettings.DefaultCullingExceptionsHeader>Default culling exceptions</ColonyManagerRedux.Livestock.ManagerSettings.DefaultCullingExceptionsHeader>
     <ColonyManagerRedux.Livestock.ManagerSettings.DefaultTrainingHeader>Default training</ColonyManagerRedux.Livestock.ManagerSettings.DefaultTrainingHeader>
     <ColonyManagerRedux.Livestock.ManagerSettings.DefaultFollowHeader>Default following</ColonyManagerRedux.Livestock.ManagerSettings.DefaultFollowHeader>
     <ColonyManagerRedux.Livestock.ManagerSettings.Default>Defaults</ColonyManagerRedux.Livestock.ManagerSettings.Default>

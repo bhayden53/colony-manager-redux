@@ -2,6 +2,7 @@
 // Copyright Karel Kroeze, 2020-2020
 // Copyright (c) 2024 Alexander Krivács Schrøder
 
+using System.Diagnostics.CodeAnalysis;
 using System.Xml;
 using ilyvion.Laboratory.Extensions;
 using ilyvion.Laboratory.UI;
@@ -122,6 +123,31 @@ public class Settings : ModSettings
         internal set => _newJobsShouldBeResourceLocked = value;
     }
 
+    private bool _autoApplyDefaultTemplateOnFirstStation = true;
+
+    /// <summary>
+    /// Gets whether the configured default job template should automatically be applied the
+    /// first time a manager station is built on a map.
+    /// </summary>
+    public bool AutoApplyDefaultTemplateOnFirstStation
+    {
+        get => _autoApplyDefaultTemplateOnFirstStation;
+        internal set => _autoApplyDefaultTemplateOnFirstStation = value;
+    }
+
+    private string? _defaultTemplateName;
+
+    /// <summary>
+    /// Gets the name of the manager job template to automatically apply to a map the first time
+    /// a manager station is built there. <see langword="null"/> or empty means no default
+    /// template is configured.
+    /// </summary>
+    public string? DefaultTemplateName
+    {
+        get => _defaultTemplateName;
+        set => _defaultTemplateName = value;
+    }
+
     private bool _showInfoCardButtonsWherePossible = true;
 
     /// <summary>
@@ -140,21 +166,50 @@ public class Settings : ModSettings
     /// </summary>
     public int MaxDesignationsPerJob
     {
-        get => _maxDesignationsPerJob * 10;
-        internal set => _maxDesignationsPerJob = value / 10;
+        get => ScaleUpMaxDesignationsPerJob(_maxDesignationsPerJob);
+        internal set => _maxDesignationsPerJob = ScaleDownMaxDesignationsPerJob(value);
     }
+
+    /// <summary>
+    /// Pure scaling behind <see cref="MaxDesignationsPerJob"/>'s getter: the raw stored value is
+    /// in units of 10 so the settings UI slider can work in steps of 10.
+    /// </summary>
+    internal static int ScaleUpMaxDesignationsPerJob(int raw) => raw * 10;
+
+    /// <summary>
+    /// Pure scaling behind <see cref="MaxDesignationsPerJob"/>'s setter; truncates via integer
+    /// division, so values not a multiple of 10 don't round-trip exactly.
+    /// </summary>
+    internal static int ScaleDownMaxDesignationsPerJob(int value) => value / 10;
 
     /// <summary>
     /// Determines if more designations can be added to a job.
     /// </summary>
     public bool CanAddMoreDesignations(int currentCount) =>
-        MaxDesignationsPerJob == 0 || MaxDesignationsPerJob > currentCount;
+        CanAddMoreDesignations(MaxDesignationsPerJob, currentCount);
 
     /// <summary>
     /// Determines if more designations should be removed from a job.
     /// </summary>
     public bool ShouldRemoveMoreDesignations(int currentCount) =>
-        MaxDesignationsPerJob != 0 && MaxDesignationsPerJob < currentCount;
+        ShouldRemoveMoreDesignations(MaxDesignationsPerJob, currentCount);
+
+    /// <summary>
+    /// Pure comparison behind <see cref="CanAddMoreDesignations(int)"/>, kept separate so it's
+    /// unit-testable without a live <see cref="Settings"/> instance. A limit of 0 means "no limit".
+    /// </summary>
+    internal static bool CanAddMoreDesignations(int maxDesignationsPerJob, int currentCount) =>
+        maxDesignationsPerJob == 0 || maxDesignationsPerJob > currentCount;
+
+    /// <summary>
+    /// Pure comparison behind <see cref="ShouldRemoveMoreDesignations(int)"/>, kept separate so
+    /// it's unit-testable without a live <see cref="Settings"/> instance. A limit of 0 means "no
+    /// limit", so nothing should ever be removed for being over it.
+    /// </summary>
+    internal static bool ShouldRemoveMoreDesignations(
+        int maxDesignationsPerJob,
+        int currentCount
+    ) => maxDesignationsPerJob != 0 && maxDesignationsPerJob < currentCount;
 
     private List<int> _customUpdateIntervalTickList = [];
 
@@ -363,18 +418,34 @@ public class Settings : ModSettings
         }
 
         var fullName = GetFullName(coroutine);
+        var hasOverride = _coroutineOperationsPerTick.TryGetValue(
+            fullName,
+            out var operationsPerTick
+        );
 
-        return !ShowAdvancedPerformanceSettings
-            ? OperationsPerTick
-            : (
-                (
-                    _coroutineOperationsPerTick.TryGetValue(fullName, out var operationsPerTick)
-                    && operationsPerTick > 0
-                )
-                    ? operationsPerTick
-                    : OperationsPerTick
-            );
+        return ResolveCoroutineSetting(
+            ShowAdvancedPerformanceSettings,
+            OperationsPerTick,
+            hasOverride,
+            operationsPerTick,
+            minValidOverride: 1
+        );
     }
+
+    // The "no override" sentinel differs between the two coroutine settings: 0 operations per
+    // tick is invalid (nothing would ever run), but 0 ticks between operations is a valid
+    // explicit override (run every tick). `minValidOverride` captures that difference: an
+    // override is only used if it's >= minValidOverride.
+    internal static int ResolveCoroutineSetting(
+        bool showAdvanced,
+        int globalValue,
+        bool hasOverride,
+        int overrideValue,
+        int minValidOverride
+    ) =>
+        showAdvanced && hasOverride && overrideValue >= minValidOverride
+            ? overrideValue
+            : globalValue;
 
     /// <summary>
     /// Gets the number of ticks between operations for a specific coroutine.
@@ -389,36 +460,35 @@ public class Settings : ModSettings
         }
 
         var fullName = GetFullName(coroutine);
+        var hasOverride = _coroutineTicksBetweenOperations.TryGetValue(
+            fullName,
+            out var ticksBetweenOperations
+        );
 
-        return !ShowAdvancedPerformanceSettings
-            ? TicksBetweenOperations
-            : (
-                (
-                    _coroutineTicksBetweenOperations.TryGetValue(
-                        fullName,
-                        out var ticksBetweenOperations
-                    )
-                    && ticksBetweenOperations > -1
-                )
-                    ? ticksBetweenOperations
-                    : TicksBetweenOperations
-            );
+        return ResolveCoroutineSetting(
+            ShowAdvancedPerformanceSettings,
+            TicksBetweenOperations,
+            hasOverride,
+            ticksBetweenOperations,
+            minValidOverride: 0
+        );
     }
 
-    private List<TabRecord>? _tabList;
+    [AllowNull]
     private List<TabRecord> TabList
     {
         get
         {
-            _tabList ??=
+            field ??=
             [
                 .. Gen.YieldSingle<Tab>(_sharedManagerSettings)
                     .Concat(Gen.YieldSingle<Tab>(_performanceSettings))
                     .Concat(_managerSettings.Where(m => m.Show))
                     .Select(m => new TabRecord(m, () => ref _currentManagerSettings)),
             ];
-            return _tabList;
+            return field;
         }
+        set;
     }
 
     private sealed class SharedManagerSettings(Settings settings) : Tab
@@ -463,6 +533,12 @@ public class Settings : ModSettings
                 width,
                 settings.DrawDisableManagers,
                 "ColonyManagerRedux.ManagerSettings.DisableManagers".Translate()
+            );
+            Widgets_Section.Section(
+                ref position,
+                width,
+                settings.DrawTemplateSettings,
+                "ColonyManagerRedux.ManagerSettings.TemplateSettings".Translate()
             );
 
             Widgets_Section.EndSectionColumn("Shared.Settings", position);
@@ -710,92 +786,66 @@ public class Settings : ModSettings
     private const int DefaultCustomUpdateIntervalTicks = GenDate.TicksPerDay;
     private int _addCustomUpdateIntervalTicks = DefaultCustomUpdateIntervalTicks;
 
+    private static readonly (string Unit, int TicksPerUnit)[] _customUpdateIntervalUnits =
+    [
+        ("Hour", GenDate.TicksPerHour),
+        ("Day", GenDate.TicksPerDay),
+        ("Year", GenDate.TicksPerYear),
+    ];
+
     private float DrawCustomUpdateIntervals(Vector2 pos, float width)
     {
         var start = pos;
 
-        var periodLabel = _addCustomUpdateIntervalTicks.ToStringTicksToPeriodVerbose();
-        var periodSize = Text.CalcSize(periodLabel);
-        var periodLabelAreaRect = new Rect(pos.x, pos.y, periodSize.x + Margin, ListEntryHeight);
-        var periodWidth = periodSize.x + Margin;
+        var periodLabel = _addCustomUpdateIntervalTicks.ToStringTicksToPeriodVerboseFull();
+        var periodLabelAreaRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
         IlyvionWidgets.Label(periodLabelAreaRect, periodLabel, TextAnchor.MiddleLeft);
 
-        var rowPos = pos;
-        rowPos.x += periodWidth;
-        if (RowButton("0", ref rowPos))
+        var adjustButtonLabels = new string[1 + (2 * _customUpdateIntervalUnits.Length)];
+        adjustButtonLabels[0] = "0";
+        for (var i = 0; i < _customUpdateIntervalUnits.Length; i++)
+        {
+            var unit = _customUpdateIntervalUnits[i].Unit;
+            adjustButtonLabels[1 + (2 * i)] =
+                $"ColonyManagerRedux.ManagerSettings.DecreaseCustomUpdateIntervalBy{unit}".Translate();
+            adjustButtonLabels[2 + (2 * i)] =
+                $"ColonyManagerRedux.ManagerSettings.IncreaseCustomUpdateIntervalBy{unit}".Translate();
+        }
+        var addButtonLabel =
+            "ColonyManagerRedux.ManagerSettings.AddCustomUpdateIntervals".Translate();
+
+        var totalButtonsWidth = Margin;
+        foreach (var label in adjustButtonLabels)
+        {
+            totalButtonsWidth += RowButtonWidth(label) + Margin;
+        }
+        totalButtonsWidth += RowButtonWidth(addButtonLabel);
+
+        var rowPos = new Vector2(pos.x + width - totalButtonsWidth, pos.y);
+        var labelIndex = 0;
+        if (RowButton(adjustButtonLabels[labelIndex++], ref rowPos))
         {
             _addCustomUpdateIntervalTicks = 0;
         }
-        if (
-            RowButton(
-                "ColonyManagerRedux.ManagerSettings.DecreaseCustomUpdateIntervalByHour".Translate(),
-                ref rowPos
-            )
-        )
+        foreach (var (_, ticksPerUnit) in _customUpdateIntervalUnits)
         {
-            _addCustomUpdateIntervalTicks = Mathf.Max(
-                0,
-                _addCustomUpdateIntervalTicks - GenDate.TicksPerHour
-            );
-        }
-        if (
-            RowButton(
-                "ColonyManagerRedux.ManagerSettings.IncreaseCustomUpdateIntervalByHour".Translate(),
-                ref rowPos
-            )
-        )
-        {
-            _addCustomUpdateIntervalTicks += GenDate.TicksPerHour;
-        }
-        if (
-            RowButton(
-                "ColonyManagerRedux.ManagerSettings.DecreaseCustomUpdateIntervalByDay".Translate(),
-                ref rowPos
-            )
-        )
-        {
-            _addCustomUpdateIntervalTicks = Mathf.Max(
-                0,
-                _addCustomUpdateIntervalTicks - GenDate.TicksPerDay
-            );
-        }
-        if (
-            RowButton(
-                "ColonyManagerRedux.ManagerSettings.IncreaseCustomUpdateIntervalByDay".Translate(),
-                ref rowPos
-            )
-        )
-        {
-            _addCustomUpdateIntervalTicks += GenDate.TicksPerDay;
-        }
-        if (
-            RowButton(
-                "ColonyManagerRedux.ManagerSettings.DecreaseCustomUpdateIntervalByYear".Translate(),
-                ref rowPos
-            )
-        )
-        {
-            _addCustomUpdateIntervalTicks = Mathf.Max(
-                0,
-                _addCustomUpdateIntervalTicks - GenDate.TicksPerYear
-            );
-        }
-        if (
-            RowButton(
-                "ColonyManagerRedux.ManagerSettings.IncreaseCustomUpdateIntervalByYear".Translate(),
-                ref rowPos
-            )
-        )
-        {
-            _addCustomUpdateIntervalTicks += GenDate.TicksPerYear;
+            if (RowButton(adjustButtonLabels[labelIndex++], ref rowPos))
+            {
+                _addCustomUpdateIntervalTicks = AdjustCustomIntervalTicks(
+                    _addCustomUpdateIntervalTicks,
+                    -ticksPerUnit
+                );
+            }
+            if (RowButton(adjustButtonLabels[labelIndex++], ref rowPos))
+            {
+                _addCustomUpdateIntervalTicks = AdjustCustomIntervalTicks(
+                    _addCustomUpdateIntervalTicks,
+                    ticksPerUnit
+                );
+            }
         }
         rowPos.x += Margin;
-        if (
-            RowButton(
-                "ColonyManagerRedux.ManagerSettings.AddCustomUpdateIntervals".Translate(),
-                ref rowPos
-            )
-        )
+        if (RowButton(addButtonLabel, ref rowPos))
         {
             _customUpdateIntervalTickList.Add(_addCustomUpdateIntervalTicks);
             _customUpdateIntervalTickList.Sort();
@@ -814,7 +864,7 @@ public class Settings : ModSettings
             }
             IlyvionWidgets.Label(
                 new Rect(rect.x + 4f, rect.y, rect.width - 4f, rect.height),
-                customUpdateIntervalTicks.ToStringTicksToPeriodVerbose(),
+                customUpdateIntervalTicks.ToStringTicksToPeriodVerboseFull(),
                 TextAnchor.MiddleLeft
             );
             if (
@@ -827,6 +877,7 @@ public class Settings : ModSettings
             )
             {
                 _customUpdateIntervalTickList.RemoveAt(i);
+                i--;
                 SoundDefOf.Tick_Low.PlayOneShotOnCamera();
             }
         }
@@ -834,9 +885,12 @@ public class Settings : ModSettings
         return pos.y - start.y;
     }
 
+    private static float RowButtonWidth(string buttonLabel) =>
+        Text.CalcSize(buttonLabel).x + (4 * Margin);
+
     private static bool RowButton(string buttonLabel, ref Vector2 pos)
     {
-        var buttonWidth = Text.CalcSize(buttonLabel).x + (4 * Margin);
+        var buttonWidth = RowButtonWidth(buttonLabel);
         Rect buttonRect = new(pos.x, pos.y, buttonWidth, ListEntryHeight);
         pos.x += buttonWidth + Margin;
         return Widgets.ButtonText(buttonRect, buttonLabel);
@@ -899,10 +953,11 @@ public class Settings : ModSettings
                 roundTo: 0.5f
             );
 
-            if (_daysBeforeShowingHighAlert < _daysBeforeShowingAlert)
-            {
-                _daysBeforeShowingHighAlert = _daysBeforeShowingAlert;
-            }
+            (_daysBeforeShowingHighAlert, _) = ClampAlertTiers(
+                _daysBeforeShowingAlert,
+                _daysBeforeShowingHighAlert,
+                _daysBeforeShowingCriticalAlert
+            );
 
             DrawSliderConfig(
                 _daysBeforeShowingHighAlert,
@@ -918,10 +973,11 @@ public class Settings : ModSettings
                 roundTo: 0.5f
             );
 
-            if (_daysBeforeShowingCriticalAlert < _daysBeforeShowingHighAlert)
-            {
-                _daysBeforeShowingCriticalAlert = _daysBeforeShowingHighAlert;
-            }
+            (_, _daysBeforeShowingCriticalAlert) = ClampAlertTiers(
+                _daysBeforeShowingAlert,
+                _daysBeforeShowingHighAlert,
+                _daysBeforeShowingCriticalAlert
+            );
 
             DrawSliderConfig(
                 _daysBeforeShowingCriticalAlert,
@@ -943,6 +999,36 @@ public class Settings : ModSettings
 
         return pos.y - start.y;
     }
+
+    /// <summary>
+    /// Pure ordering-invariant enforcement behind <see cref="DrawAlertSettings"/>: ratchets
+    /// <paramref name="high"/> and <paramref name="critical"/> up so that
+    /// <c>alert &lt;= high &lt;= critical</c> always holds, without ever lowering either tier.
+    /// </summary>
+    internal static (float high, float critical) ClampAlertTiers(
+        float alert,
+        float high,
+        float critical
+    )
+    {
+        if (high < alert)
+        {
+            high = alert;
+        }
+        if (critical < high)
+        {
+            critical = high;
+        }
+        return (high, critical);
+    }
+
+    /// <summary>
+    /// Pure clamp behind the custom-update-interval adjust buttons in
+    /// <see cref="DrawCustomUpdateIntervals"/>: applies <paramref name="delta"/> to
+    /// <paramref name="current"/>, never letting the result go below zero.
+    /// </summary>
+    internal static int AdjustCustomIntervalTicks(int current, int delta) =>
+        Mathf.Max(0, current + delta);
 
     private float DrawDisableManagers(Vector2 pos, float width)
     {
@@ -968,6 +1054,58 @@ public class Settings : ModSettings
                 () => _disabledManagers.Add(managerDef),
                 wrap: false
             );
+        }
+
+        return pos.y - start.y;
+    }
+
+    private float DrawTemplateSettings(Vector2 pos, float width)
+    {
+        var start = pos;
+
+        Utilities.DrawToggle(
+            ref pos,
+            width,
+            "ColonyManagerRedux.ManagerSettings.AutoApplyDefaultTemplateOnFirstStation".Translate(),
+            "ColonyManagerRedux.ManagerSettings.AutoApplyDefaultTemplateOnFirstStation.Tip".Translate(),
+            ref _autoApplyDefaultTemplateOnFirstStation
+        );
+
+        var rect = new Rect(pos.x, pos.y, width, ListEntryHeight);
+        pos.y += ListEntryHeight;
+
+        Text.Anchor = TextAnchor.MiddleLeft;
+        Widgets.Label(
+            rect.TrimLeft(Margin),
+            "ColonyManagerRedux.ManagerSettings.DefaultTemplate".Translate()
+        );
+        Text.Anchor = TextAnchor.MiddleRight;
+        Widgets.Label(
+            rect.TrimRight(Margin),
+            string.IsNullOrEmpty(_defaultTemplateName)
+                ? "ColonyManagerRedux.ManagerSettings.DefaultTemplate.None".Translate().Resolve()
+                : _defaultTemplateName
+        );
+        Text.Anchor = TextAnchor.UpperLeft;
+
+        Widgets.DrawHighlightIfMouseover(rect);
+        if (Widgets.ButtonInvisible(rect))
+        {
+            var options = new List<FloatMenuOption>
+            {
+                new(
+                    "ColonyManagerRedux.ManagerSettings.DefaultTemplate.None".Translate(),
+                    () => DefaultTemplateName = null
+                ),
+            };
+            foreach (var templateName in ManagerJobTemplates.GetTemplateNames())
+            {
+                options.Add(
+                    new FloatMenuOption(templateName, () => DefaultTemplateName = templateName)
+                );
+            }
+
+            Find.WindowStack.Add(new FloatMenu(options));
         }
 
         return pos.y - start.y;
@@ -1194,15 +1332,31 @@ public class Settings : ModSettings
 
     private static UpdateInterval TicksToInterval(int ticks)
     {
-        foreach (var interval in Utilities.UpdateIntervalOptions)
+        var matchedTicks = FindMatchingTicks(
+            Utilities.UpdateIntervalOptions.Select(i => i.Ticks),
+            ticks
+        );
+        return matchedTicks == null
+            ? UpdateInterval.Daily
+            : Utilities.UpdateIntervalOptions.First(i => i.Ticks == matchedTicks.Value);
+    }
+
+    /// <summary>
+    /// Pure linear search behind <see cref="TicksToInterval"/>, decoupled from live, translated
+    /// <see cref="UpdateInterval"/> objects. Returns the first matching tick count, or null if
+    /// none of <paramref name="optionTicks"/> equal <paramref name="ticks"/>.
+    /// </summary>
+    internal static int? FindMatchingTicks(IEnumerable<int> optionTicks, int ticks)
+    {
+        foreach (var optionTick in optionTicks)
         {
-            if (interval.Ticks == ticks)
+            if (optionTick == ticks)
             {
-                return interval;
+                return optionTick;
             }
         }
 
-        return UpdateInterval.Daily;
+        return null;
     }
 
     /// <inheritdoc/>
@@ -1235,6 +1389,12 @@ public class Settings : ModSettings
             true
         );
         Scribe_Values.Look(ref _maxDesignationsPerJob, "maxDesignationsPerJob");
+        Scribe_Values.Look(
+            ref _autoApplyDefaultTemplateOnFirstStation,
+            "autoApplyDefaultTemplateOnFirstStation",
+            true
+        );
+        Scribe_Values.Look(ref _defaultTemplateName, "defaultTemplateName");
         Scribe_Collections.Look(
             ref _customUpdateIntervalTickList,
             "customUpdateIntervalTickList",
@@ -1292,7 +1452,7 @@ public class Settings : ModSettings
     {
         var allManagerDefs = DefDatabase<ManagerDef>
             .AllDefs.Where(m => m.managerSettingsClass != null)
-            .ToDictionary(j => j, _ => false);
+            .ToHashSet();
 
         // remove settings that should no longer be here
         for (var i = _managerSettings.Count - 1; i >= 0; i--)
@@ -1308,7 +1468,7 @@ public class Settings : ModSettings
                 ColonyManagerReduxMod.Instance.LogWarning($"Job settings entry {i}'s Def is null");
                 _managerSettings.RemoveAt(i);
             }
-            else if (!allManagerDefs.ContainsKey(item.Def))
+            else if (!ShouldKeepManagerSettingsEntry(item.Def, allManagerDefs))
             {
                 ColonyManagerReduxMod.Instance.LogWarning(
                     $"Job settings exist for {item.Def} but no such ManagerDef was found"
@@ -1318,11 +1478,8 @@ public class Settings : ModSettings
         }
 
         // add any settings that are missing
-        foreach (var managerSettings in _managerSettings)
-        {
-            allManagerDefs[managerSettings.Def] = true;
-        }
-        foreach (var missingDef in allManagerDefs.Where(kv => !kv.Value).Select(kv => kv.Key))
+        var presentManagerDefs = _managerSettings.Select(s => s.Def).ToHashSet();
+        foreach (var missingDef in FindMissingManagerDefs(allManagerDefs, presentManagerDefs))
         {
             ColonyManagerReduxMod.Instance.LogMessage(
                 $"Creating new settings instance for {missingDef} since it was missing"
@@ -1332,6 +1489,26 @@ public class Settings : ModSettings
 
         _managerSettings.SortBy(j => j.Def.order);
     }
+
+    /// <summary>
+    /// Pure membership check behind <see cref="EnsureManagerSettingsAreCorrect"/>: an entry is
+    /// kept only if its def still exists among the currently registered defs.
+    /// </summary>
+    internal static bool ShouldKeepManagerSettingsEntry<TDef>(
+        TDef def,
+        IReadOnlyCollection<TDef> validDefs
+    )
+        where TDef : notnull => validDefs.Contains(def);
+
+    /// <summary>
+    /// Pure set-difference behind <see cref="EnsureManagerSettingsAreCorrect"/>: which known defs
+    /// don't yet have a settings entry and need one created for them.
+    /// </summary>
+    internal static IEnumerable<TDef> FindMissingManagerDefs<TDef>(
+        IReadOnlyCollection<TDef> allDefs,
+        IReadOnlyCollection<TDef> presentDefs
+    )
+        where TDef : notnull => allDefs.Where(d => !presentDefs.Contains(d));
 
     /// <summary>
     /// Gets the manager settings for a specific manager definition.
@@ -1345,7 +1522,7 @@ public class Settings : ModSettings
     /// <summary>
     /// Resets the tab list before opening the settings window.
     /// </summary>
-    internal void PreOpen() => _tabList = null;
+    internal void PreOpen() => TabList = null;
 }
 
 /// <summary>
@@ -1358,22 +1535,11 @@ public class Settings : ModSettings
 )]
 public sealed class CoroutineSettingsTypeAttribute : Attribute
 {
-    private static List<Type>? _allTypesWithAttribute;
-
     /// <summary>
     /// Gets all types with the <see cref="CoroutineSettingsTypeAttribute"/> applied.
     /// </summary>
-    public static List<Type> AllTypesWithAttribute
-    {
-        get
-        {
-            _allTypesWithAttribute ??=
-            [
-                .. GenTypes.AllTypesWithAttribute<CoroutineSettingsTypeAttribute>(),
-            ];
-            return _allTypesWithAttribute;
-        }
-    }
+    public static List<Type> AllTypesWithAttribute =>
+        field ??= [.. GenTypes.AllTypesWithAttribute<CoroutineSettingsTypeAttribute>()];
 }
 
 /// <summary>

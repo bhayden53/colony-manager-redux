@@ -13,18 +13,98 @@ internal static class Utilities_Plants
     {
         bool IsValid(ThingDef td)
         {
-            return clearArea
-                || (
-                    (
-                        td.plant.harvestTag == "Wood"
-                        || td.plant.harvestedThingDef == ThingDefOf.WoodLog
-                    )
-                    && td.plant.harvestedThingDef != null
-                    && td.plant.harvestYield > 0
-                );
+            return IsValidForestryPlant(
+                clearArea,
+                td.plant.harvestTag,
+                td.plant.harvestedThingDef,
+                ThingDefOf.WoodLog,
+                td.plant.harvestYield
+            );
         }
 
         return GetAllPlants(map).Where(IsValid).Distinct().OrderBy(pk => pk.label);
+    }
+
+    /// <summary>
+    /// Decides whether a plant def is a valid forestry (logging) target: any def is valid when
+    /// <paramref name="clearArea"/> is true; otherwise only wood-yielding defs with a positive
+    /// yield are valid.
+    /// </summary>
+    internal static bool IsValidForestryPlant<T>(
+        bool clearArea,
+        string? harvestTag,
+        T? harvestedThingDef,
+        T woodLogDef,
+        float harvestYield
+    )
+        where T : class =>
+        clearArea
+        || (
+            (harvestTag == "Wood" || harvestedThingDef == woodLogDef)
+            && harvestedThingDef != null
+            && harvestYield > 0
+        );
+
+    /// <summary>
+    /// Shared by Forestry and Foraging's "reduce designations until we're just above target"
+    /// loop. Given yields in removal order, walks forward removing (subtracting) each one as
+    /// long as either the running count still meets the threshold once removed, or the
+    /// designation count is high enough that more should be removed regardless — stopping at the
+    /// first item that fails both checks. Since removal always proceeds from the front and stops
+    /// at the first failure, the result is always a contiguous prefix, so only its length is
+    /// returned.
+    /// </summary>
+    internal static int ComputeReduceCount(
+        int startingCount,
+        IReadOnlyList<int> sortedYields,
+        int startingDesignationCount,
+        Func<int, bool> countMeetsTarget,
+        Func<int, bool> shouldRemoveMoreDesignations
+    )
+    {
+        var count = startingCount;
+        var designationCount = startingDesignationCount;
+        var removeCount = 0;
+        for (; removeCount < sortedYields.Count; removeCount++)
+        {
+            count -= sortedYields[removeCount];
+            if (!countMeetsTarget(count) && !shouldRemoveMoreDesignations(designationCount))
+            {
+                break;
+            }
+            designationCount--;
+        }
+        return removeCount;
+    }
+
+    /// <summary>
+    /// Shared by Forestry and Foraging's "add designations until target met" loop. Given yields
+    /// in designation order, walks forward adding (accumulating) each one until the running count
+    /// meets the threshold or no more designations may be added — stopping before the first item
+    /// that would violate either check. The result is always a contiguous prefix, so only its
+    /// length is returned.
+    /// </summary>
+    internal static int ComputeNumberToDesignate(
+        int startingCount,
+        IReadOnlyList<int> sortedYields,
+        int startingDesignationCount,
+        Func<int, bool> countMeetsTarget,
+        Func<int, bool> canAddMoreDesignations
+    )
+    {
+        var count = startingCount;
+        var designationCount = startingDesignationCount;
+        var designateCount = 0;
+        for (; designateCount < sortedYields.Count; designateCount++)
+        {
+            if (countMeetsTarget(count) || !canAddMoreDesignations(designationCount))
+            {
+                break;
+            }
+            count += sortedYields[designateCount];
+            designationCount++;
+        }
+        return designateCount;
     }
 
     public static IEnumerable<ThingDef> GetForagingPlants(Map? map) =>

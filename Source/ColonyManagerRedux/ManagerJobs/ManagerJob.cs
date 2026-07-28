@@ -31,6 +31,89 @@ public abstract class ManagerJob<TSettings>(Manager manager) : ManagerJob(manage
 }
 
 /// <summary>
+/// Represents a manager job with specific settings of type <typeparamref name="TSettings"/>,
+/// whose asynchronous work is split into a gather phase (which decides what needs to be
+/// done, without changing anything in the game) and an execute phase (which applies those
+/// decisions), communicating between the two via a <typeparamref name="TWorkData"/> value.
+/// </summary>
+/// <typeparam name="TSettings">The type of settings associated with this manager job.</typeparam>
+/// <typeparam name="TWorkData">The type used to carry the gather phase's decisions to the execute phase.</typeparam>
+[HotSwappable]
+public abstract class ManagerJob<TSettings, TWorkData>(Manager manager)
+    : ManagerJob<TSettings>(manager)
+    where TSettings : ManagerSettings
+{
+    /// <inheritdoc/>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown if the concrete job type derives from this class without overriding
+    /// <see cref="GatherJobDataCoroutine(ManagerLog, AnyBoxed{TWorkData})"/> — every job built on
+    /// this class must implement the gather phase.
+    /// </exception>
+    public sealed override Coroutine GatherJobDataCoroutine(
+        ManagerLog jobLog,
+        AnyBoxed<object?> data
+    )
+    {
+        if (data == null)
+        {
+            throw new ArgumentNullException(nameof(data));
+        }
+
+        AnyBoxed<TWorkData?> typedData = new(default);
+        yield return GatherJobDataCoroutine(jobLog, typedData)
+            .ResumeWhenOtherCoroutineIsCompleted();
+        data.Value = typedData.Value;
+    }
+
+    /// <inheritdoc/>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown if called without gathered data of type <typeparamref name="TWorkData"/>; this
+    /// would indicate a bug in the gather/execute sequencing that calls this method, not a
+    /// legitimate "no work" state.
+    /// </exception>
+    public sealed override Coroutine ExecuteJobDataCoroutine(
+        ManagerLog jobLog,
+        object? data,
+        Boxed<bool> workDone
+    ) =>
+        data is TWorkData typedData
+            ? ExecuteJobDataCoroutine(jobLog, typedData, workDone)
+            : throw new InvalidOperationException(
+                $"{GetType().Name}.{nameof(ExecuteJobDataCoroutine)} was invoked without "
+                    + $"gathered data of type {typeof(TWorkData).Name}. This indicates a bug in "
+                    + "the caller's gather/execute sequencing."
+            );
+
+    /// <summary>
+    /// Gathers the information needed to perform the job, without making any changes to
+    /// the game world (e.g. finding and sorting candidate targets, but not designating
+    /// them). The resulting data is passed to
+    /// <see cref="ExecuteJobDataCoroutine(ManagerLog, TWorkData, Boxed{bool})"/>.
+    /// </summary>
+    /// <param name="jobLog">The log to record job actions and results.</param>
+    /// <param name="data">A boxed value to store the gathered data in.</param>
+    /// <returns>A coroutine representing the asynchronous gather operation.</returns>
+    protected abstract Coroutine GatherJobDataCoroutine(
+        ManagerLog jobLog,
+        AnyBoxed<TWorkData?> data
+    );
+
+    /// <summary>
+    /// Executes the job using the data gathered by
+    /// <see cref="GatherJobDataCoroutine(ManagerLog, AnyBoxed{TWorkData})"/>.
+    /// </summary>
+    /// <param name="jobLog">The log to record job actions and results.</param>
+    /// <param name="data">The data gathered by the gather phase.</param>
+    /// <param name="workDone">A boxed boolean indicating whether work was done.</param>
+    /// <returns>A coroutine representing the asynchronous execute operation.</returns>
+    protected abstract Coroutine ExecuteJobDataCoroutine(
+        ManagerLog jobLog,
+        TWorkData data,
+        Boxed<bool> workDone
+    );
+}
+
+/// <summary>
 /// Represents a base class for all manager jobs, providing core functionality for job management,
 /// serialization, and interaction with the manager system.
 /// </summary>
@@ -45,7 +128,7 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
     /// </summary>
     public ManagerDef Def => _def;
 
-    private List<ManagerJobComp> _comps;
+    private List<ManagerJobComp> _comps = [];
 
     private bool _shouldCheckReachable;
 
@@ -97,6 +180,7 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
     private int _updateIntervalScribe;
 
     private int _loadID = -1;
+    internal int LoadID => _loadID;
     private bool isManaged;
 
     private Trigger? _trigger;
@@ -114,6 +198,13 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
     /// Gets a value indicating whether this manager job can be imported and exported.
     /// </summary>
     public virtual bool IsTransferable => true;
+
+    /// <summary>
+    /// Gets the amount expected to be added on top of the trigger's current count once this
+    /// job's pending designations are completed (e.g. wood on trees already marked for
+    /// felling), for use as a "pending" overlay on top of the current-stock progress bar.
+    /// </summary>
+    public virtual int ExpectedAdditionalCount => 0;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ManagerJob"/> class with the specified manager.
@@ -227,6 +318,32 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
     /// </summary>
     public abstract IEnumerable<string> Targets { get; }
 
+    private CachedValue<string>? _cachedTargetsLabel;
+
+    /// <summary>
+    /// Gets a comma-separated label of <see cref="Targets"/>, or a "none" placeholder if empty.
+    /// </summary>
+    /// <remarks>
+    /// Building this can be expensive for jobs with large allow-lists (it resolves a label per
+    /// target), so it's cached until <see cref="Notify_TargetsChanged"/> is called.
+    /// </remarks>
+    public string TargetsLabel =>
+        (
+            _cachedTargetsLabel ??= new CachedValue<string>(() =>
+                Targets.Any()
+                    ? string.Join(", ", Targets)
+                    : (string)"ColonyManagerRedux.Common.None".Translate()
+            )
+        ).TryGetValue(out var label)
+            ? label
+            : "";
+
+    /// <summary>
+    /// Invalidates the cached <see cref="TargetsLabel"/>. Call this whenever the set of allowed
+    /// targets for this job changes.
+    /// </summary>
+    public void Notify_TargetsChanged() => _cachedTargetsLabel?.Invalidate();
+
     /// <summary>
     /// Gets or sets the update interval for this manager job.
     /// </summary>
@@ -246,21 +363,18 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
     /// </summary>
     public virtual int MaxUpperThreshold { get; } = Constants.DefaultMaxUpperThreshold;
 
-    private Exception? _causedException;
-
     /// <summary>
     /// Gets or sets the exception that caused this manager job to be suspended, if any.
     /// </summary>
     public Exception? CausedException
     {
-        get => _causedException;
+        get;
         set
         {
-            _causedException = value;
-            _causedExceptionToStringCache = null;
+            field = value;
+            CausedExceptionText = null;
         }
     }
-    private string? _causedExceptionToStringCache;
 
     /// <summary>
     /// Gets the cached string representation of the exception that caused this manager job to be suspended, if any.
@@ -269,7 +383,7 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
     {
         get
         {
-            if (_causedExceptionToStringCache == null && _causedException != null)
+            if (field == null && CausedException != null)
             {
                 ref var noStacktraceCaching = ref AccessTools.StaticFieldRefAccess<bool>(
                     "HarmonyMod.HarmonyMain:noStacktraceCaching"
@@ -277,38 +391,35 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
 
                 var originalValue = noStacktraceCaching;
                 noStacktraceCaching = true;
-                _causedExceptionToStringCache = _causedException.ToString();
+                field = CausedException.ToString();
                 noStacktraceCaching = originalValue;
             }
-            return _causedExceptionToStringCache;
+            return field;
         }
+        private set;
     }
 
     internal void Initialize()
     {
-        if (_def.jobComps.Any())
+        _comps = [];
+        foreach (var compProperties in _def.jobComps)
         {
-            _comps = [];
-            foreach (var compProperties in _def.jobComps)
+            ManagerJobComp? managerJobComp = null;
+            try
             {
-                ManagerJobComp? managerJobComp = null;
-                try
+                managerJobComp = (ManagerJobComp)Activator.CreateInstance(compProperties.compClass);
+                managerJobComp.Parent = this;
+                _comps.Add(managerJobComp);
+                managerJobComp.InitializeInt(compProperties);
+            }
+            catch (Exception ex)
+            {
+                ColonyManagerReduxMod.Instance.LogError(
+                    "Could not instantiate or initialize a ManagerJobComp: " + ex
+                );
+                if (managerJobComp != null)
                 {
-                    managerJobComp = (ManagerJobComp)
-                        Activator.CreateInstance(compProperties.compClass);
-                    managerJobComp.Parent = this;
-                    _comps.Add(managerJobComp);
-                    managerJobComp.InitializeInt(compProperties);
-                }
-                catch (Exception ex)
-                {
-                    ColonyManagerReduxMod.Instance.LogError(
-                        "Could not instantiate or initialize a ManagerJobComp: " + ex
-                    );
-                    if (managerJobComp != null)
-                    {
-                        _ = _comps.Remove(managerJobComp);
-                    }
+                    _ = _comps.Remove(managerJobComp);
                 }
             }
         }
@@ -432,29 +543,56 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
     protected internal virtual void FinalizeInit() { }
 
     /// <summary>
-    /// Attempts to perform the manager job synchronously.
-    /// </summary>
-    /// <param name="jobLog">The log to record job actions and results.</param>
-    /// <returns>True if the job was performed successfully; otherwise, false.</returns>
-    [Obsolete(
-        "Implement TryDoJobCoroutine; this is only here for backwards compatibility; "
-            + "this method will be removed in a future version"
-    )]
-    public virtual bool TryDoJob(ManagerLog jobLog) =>
-        // This should never be called as long as the Coroutine has been
-        // properly implemented in the subclass.
-        false;
-
-    /// <summary>
     /// Attempts to perform the manager job asynchronously using a coroutine.
     /// </summary>
+    /// <remarks>
+    /// This is a temporary fallback for jobs that don't yet implement the two-phase
+    /// <see cref="GatherJobDataCoroutine(ManagerLog, AnyBoxed{object})"/>/
+    /// <see cref="ExecuteJobDataCoroutine(ManagerLog, object, Boxed{bool})"/> API, and will be
+    /// removed once every job has been migrated. Because this method's whole body typically
+    /// mutates game state, the caller runs it as the job's <i>execute</i> phase (not gather) —
+    /// it does not get the early-start benefit two-phase jobs get, only the "finish instantly
+    /// once done" one.
+    /// </remarks>
     /// <param name="jobLog">The log to record job actions and results.</param>
     /// <param name="workDone">A boxed boolean indicating whether work was done.</param>
     /// <returns>A coroutine representing the asynchronous job operation.</returns>
-    public virtual Coroutine TryDoJobCoroutine(ManagerLog jobLog, Boxed<bool> workDone) =>
-        // We're allowing returning null here despite the signature because of backwards
-        // compatibility, but anyone overriding this method should not!
-        null!;
+    [Obsolete(
+        "Implement the two-phase GatherJobDataCoroutine/ExecuteJobDataCoroutine API instead; "
+            + "this fallback will be removed in a future version."
+    )]
+    public virtual Coroutine? TryDoJobCoroutine(ManagerLog jobLog, Boxed<bool> workDone) => null;
+
+    /// <summary>
+    /// Gathers the information needed to perform the job, without making any changes to
+    /// the game world. The resulting data is passed to
+    /// <see cref="ExecuteJobDataCoroutine(ManagerLog, object, Boxed{bool})"/>.
+    /// </summary>
+    /// <remarks>
+    /// Returns <see langword="null"/> by default to signal that this job hasn't
+    /// implemented the two-phase API, in which case the obsolete <see cref="TryDoJobCoroutine"/>
+    /// is used as a fallback instead — run in full during the execute phase, since (unlike
+    /// gathering) its body isn't guaranteed to be free of game-state mutation.
+    /// </remarks>
+    /// <param name="jobLog">The log to record job actions and results.</param>
+    /// <param name="data">A boxed value to store the gathered data in.</param>
+    /// <returns>A coroutine representing the asynchronous gather operation, or <see langword="null"/> if not implemented.</returns>
+    public virtual Coroutine? GatherJobDataCoroutine(ManagerLog jobLog, AnyBoxed<object?> data) =>
+        null;
+
+    /// <summary>
+    /// Executes the job using the data gathered by
+    /// <see cref="GatherJobDataCoroutine(ManagerLog, AnyBoxed{object})"/>.
+    /// </summary>
+    /// <param name="jobLog">The log to record job actions and results.</param>
+    /// <param name="data">The data gathered by the gather phase.</param>
+    /// <param name="workDone">A boxed boolean indicating whether work was done.</param>
+    /// <returns>A coroutine representing the asynchronous execute operation.</returns>
+    public virtual Coroutine? ExecuteJobDataCoroutine(
+        ManagerLog jobLog,
+        object? data,
+        Boxed<bool> workDone
+    ) => null;
 
     /// <summary>
     /// Cleans up any resources or state associated with this manager job.
@@ -664,15 +802,15 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
     /// <param name="sortedTargets">The list to store the sorted targets.</param>
     /// <param name="predicate">A predicate to filter the targets.</param>
     /// <param name="sorter">A function to determine the sort order based on the target and its distance.</param>
-    /// <param name="toTThing">A function to convert from <typeparamref name="TOrigin"/> to <typeparamref name="TThing"/>.</param>
+    /// <param name="toThing">A function to convert from <typeparamref name="TOrigin"/> to <typeparamref name="TThing"/>.</param>
     /// <param name="sourcePosition">An optional source position for distance calculations; if null, the base center is used.</param>
     /// <returns>A coroutine that sorts the targets as specified.</returns>
-    public virtual Coroutine GetThingsSorted<TOrigin, TThing, TSorter>(
+    protected virtual Coroutine GetThingsSorted<TOrigin, TThing, TSorter>(
         IEnumerable<TOrigin> unsortedTargets,
         List<TOrigin> sortedTargets,
         Func<TThing, bool> predicate,
         Func<TThing, float, TSorter> sorter,
-        Func<TOrigin, TThing> toTThing,
+        Func<TOrigin, TThing> toThing,
         IntVec3? sourcePosition = null
     )
         where TSorter : IComparable<TSorter>
@@ -685,11 +823,15 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
         {
             throw new ArgumentNullException(nameof(sortedTargets));
         }
+        if (toThing == null)
+        {
+            throw new ArgumentNullException(nameof(toThing));
+        }
 
         var targets = _tmpTargets.Count > 0 ? _tmpTargets.Dequeue() : [];
         var targetDistances = _tmpTargetDistances.Count > 0 ? _tmpTargetDistances.Dequeue() : [];
         targets.AddRange(
-            unsortedTargets.Where(o => predicate(toTThing(o))).Select((t, i) => ((object)t!, i))
+            unsortedTargets.Where(o => predicate(toThing(o))).Select((t, i) => ((object)t!, i))
         );
 
         using var _ = new DoOnDispose(() =>
@@ -704,16 +846,50 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
         var position = sourcePosition ?? Manager.map.GetBaseCenter();
 
         yield return DistancesCoroutine(
-                targets.Select(t => (toTThing((TOrigin)t.thing) as Thing)!),
+                targets.Select(t => (toThing((TOrigin)t.thing) as Thing)!),
                 position,
                 targetDistances
             )
             .ResumeWhenOtherCoroutineIsCompleted();
 
-        targets.SortByDescending(t => sorter(toTThing((TOrigin)t.thing), targetDistances[t.i]));
+        var origins = new List<TOrigin>(targets.Count);
+        var things = new List<TThing>(targets.Count);
+        foreach (var (thing, i) in targets)
+        {
+            var origin = (TOrigin)thing;
+            origins.Add(origin);
+            things.Add(toThing(origin));
+        }
 
         sortedTargets.Clear();
-        sortedTargets.AddRange(targets.Select(t => (TOrigin)t.thing));
+        sortedTargets.AddRange(SortByScoreDescending(origins, things, targetDistances, sorter));
+    }
+
+    /// <summary>
+    /// Sorts <paramref name="origins"/> descending by the score <paramref name="sorter"/> assigns
+    /// each corresponding <paramref name="things"/>/<paramref name="distances"/> pair.
+    /// </summary>
+    internal static List<TOrigin> SortByScoreDescending<TOrigin, TThing, TSorter>(
+        IReadOnlyList<TOrigin> origins,
+        IReadOnlyList<TThing> things,
+        IReadOnlyList<float> distances,
+        Func<TThing, float, TSorter> sorter
+    )
+        where TSorter : IComparable<TSorter>
+    {
+        var indices = new List<int>(origins.Count);
+        for (var i = 0; i < origins.Count; i++)
+        {
+            indices.Add(i);
+        }
+        indices.SortByDescending(i => sorter(things[i], distances[i]));
+
+        var result = new List<TOrigin>(origins.Count);
+        foreach (var i in indices)
+        {
+            result.Add(origins[i]);
+        }
+        return result;
     }
 
     /// <summary>
@@ -800,16 +976,58 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
         Thing target,
         PathEndMode pathEndMode = PathEndMode.Touch,
         Danger danger = Danger.Some
-    ) =>
-        target == null
-            ? throw new ArgumentNullException(nameof(target))
-            : !target.Position.Fogged(Manager.map)
-                && (
-                    !ShouldCheckReachable
-                    || Manager.map.mapPawns.FreeColonistsSpawned.Any(p =>
-                        p.CanReach(target, pathEndMode, danger)
-                    )
-                );
+    )
+    {
+        if (target == null)
+        {
+            throw new ArgumentNullException(nameof(target));
+        }
+
+        if (target.Position.Fogged(Manager.map))
+        {
+            return false;
+        }
+
+        if (!ShouldCheckReachable)
+        {
+            return true;
+        }
+
+        var key = (target.Position, pathEndMode, danger);
+        if (
+            _reachabilityCache.TryGetValue(key, out var cachedValue)
+            && cachedValue.TryGetValue(out var cached)
+        )
+        {
+            return cached;
+        }
+
+        var result = Manager.map.mapPawns.FreeColonistsSpawned.Any(p =>
+            p.CanReach(target, pathEndMode, danger)
+        );
+
+        if (cachedValue != null)
+        {
+            _ = cachedValue.Update(result);
+        }
+        else
+        {
+            _reachabilityCache.Add(key, new CachedValue<bool>(result, ReachabilityCacheTicks));
+        }
+
+        return result;
+    }
+
+    // Colony reachability rarely changes tick-to-tick (only when doors/pathing
+    // change nearby), but IsReachable is called once per candidate thing on every
+    // job planning pass across every job type. A short-lived, per-(position,
+    // pathEndMode, danger) TTL cache avoids re-running an O(free colonists)
+    // CanReach scan per candidate per pass.
+    private const int ReachabilityCacheTicks = 2000;
+    private readonly Dictionary<
+        (IntVec3 Position, PathEndMode PathEndMode, Danger Danger),
+        CachedValue<bool>
+    > _reachabilityCache = [];
 
     internal void IntTick()
     {

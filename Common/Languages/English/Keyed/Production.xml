@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+    <ColonyManagerRedux.Production.Recipe>Recipe</ColonyManagerRedux.Production.Recipe>
+    <ColonyManagerRedux.Production.NoRecipesFound>No recipes found.</ColonyManagerRedux.Production.NoRecipesFound>
+    <ColonyManagerRedux.Production.ManagedBillCount>Managed bills: {0}</ColonyManagerRedux.Production.ManagedBillCount>
+    <ColonyManagerRedux.Production.Mode>Mode</ColonyManagerRedux.Production.Mode>
+    <ColonyManagerRedux.Production.Mode.MaintainStock>Maintain stock</ColonyManagerRedux.Production.Mode.MaintainStock>
+    <ColonyManagerRedux.Production.Mode.MaintainStock.Tip>Keep a stock of this recipe's own output topped up. The trigger is the recipe's output itself.</ColonyManagerRedux.Production.Mode.MaintainStock.Tip>
+    <ColonyManagerRedux.Production.Mode.ConsumeSurplus>Consume surplus</ColonyManagerRedux.Production.Mode.ConsumeSurplus>
+    <ColonyManagerRedux.Production.Mode.ConsumeSurplus.Tip>Run this recipe whenever a surplus of some other resource is available, independent of the recipe's own output. E.g. turn excess cotton into cotton dusters.</ColonyManagerRedux.Production.Mode.ConsumeSurplus.Tip>
+    <ColonyManagerRedux.Production.Ingredients>Ingredients</ColonyManagerRedux.Production.Ingredients>
+    <ColonyManagerRedux.Production.SyncFilterAndAllowed.Tip>Keep the allowed ingredients in sync with the trigger's threshold filter. Turn this off to trigger on one resource (e.g. hay) while consuming a different one (e.g. meat for carnivore meals).</ColonyManagerRedux.Production.SyncFilterAndAllowed.Tip>
+    <ColonyManagerRedux.Production.WorkbenchScope>Workbenches</ColonyManagerRedux.Production.WorkbenchScope>
+    <ColonyManagerRedux.Production.WorkbenchScope.All>All</ColonyManagerRedux.Production.WorkbenchScope.All>
+    <ColonyManagerRedux.Production.WorkbenchScope.All.Tip>Every eligible workbench on the map is managed by this job.</ColonyManagerRedux.Production.WorkbenchScope.All.Tip>
+    <ColonyManagerRedux.Production.WorkbenchScope.Area>Area</ColonyManagerRedux.Production.WorkbenchScope.Area>
+    <ColonyManagerRedux.Production.WorkbenchScope.Area.Tip>Only workbenches within (or outside, if inverted) a chosen area are managed by this job.</ColonyManagerRedux.Production.WorkbenchScope.Area.Tip>
+    <ColonyManagerRedux.Production.WorkbenchScope.Specific>Specific</ColonyManagerRedux.Production.WorkbenchScope.Specific>
+    <ColonyManagerRedux.Production.WorkbenchScope.Specific.Tip>Only the workbenches you explicitly select are managed by this job.</ColonyManagerRedux.Production.WorkbenchScope.Specific.Tip>
+    <ColonyManagerRedux.Production.WorkbenchScope.NoEligibleWorkbenches>No eligible workbenches built yet.</ColonyManagerRedux.Production.WorkbenchScope.NoEligibleWorkbenches>
+    <ColonyManagerRedux.Production.JobSettings>Job settings</ColonyManagerRedux.Production.JobSettings>
+    <ColonyManagerRedux.Production.SkillRange.Label>{0} skill range:</ColonyManagerRedux.Production.SkillRange.Label>
+    <ColonyManagerRedux.Production.Logs.CurrentCount>Current count / target: {0} / {1}</ColonyManagerRedux.Production.Logs.CurrentCount>
+    <ColonyManagerRedux.Production.Logs.BillAdded>Added a {0} bill to {1}.</ColonyManagerRedux.Production.Logs.BillAdded>
+    <ColonyManagerRedux.Production.ManagedByJob>Managed by Colony Manager Production Job ({0})</ColonyManagerRedux.Production.ManagedByJob>
+    <ColonyManagerRedux.Production.OtherRecipesAvailable>Other recipes available</ColonyManagerRedux.Production.OtherRecipesAvailable>
+    <ColonyManagerRedux.Production.OtherRecipesAvailable.Tip>Switch to a different recipe that produces the same thing, keeping this job's trigger and history unchanged.</ColonyManagerRedux.Production.OtherRecipesAvailable.Tip>
+    <ColonyManagerRedux.Production.Unlink>Unlink: {0}</ColonyManagerRedux.Production.Unlink>
+    <ColonyManagerRedux.Production.LinkToExisting>Link to: {0}</ColonyManagerRedux.Production.LinkToExisting>
+    <ColonyManagerRedux.Production.CreateLinkedJob>Create new job: {0}</ColonyManagerRedux.Production.CreateLinkedJob>
+    <ColonyManagerRedux.Production.IngredientLinked.Tip>Linked to: {0}\n\nLinking a job covers every allowed ingredient it produces, not just this one.\n\nClick to change or unlink.</ColonyManagerRedux.Production.IngredientLinked.Tip>
+    <ColonyManagerRedux.Production.IngredientNotLinked.Tip>Not linked to a production job.\n\nClick to link this ingredient to a job that produces it, so that job's target count is driven by how much this job needs. Linking covers every allowed ingredient the linked job produces, not just this one.</ColonyManagerRedux.Production.IngredientNotLinked.Tip>
+    <ColonyManagerRedux.Production.LinkedJobs>Linked jobs</ColonyManagerRedux.Production.LinkedJobs>
+    <ColonyManagerRedux.Production.LinkedRow.Supplies>Supplies: {0}</ColonyManagerRedux.Production.LinkedRow.Supplies>
+    <ColonyManagerRedux.Production.LinkedRow.SuppliesWithDemand>Supplies: {0} (needs {1})</ColonyManagerRedux.Production.LinkedRow.SuppliesWithDemand>
+    <ColonyManagerRedux.Production.LinkedRow.SuppliesMore>{0}, and {1} more</ColonyManagerRedux.Production.LinkedRow.SuppliesMore>
+    <ColonyManagerRedux.Production.LinkedDemandBufferCount>Keep linked stock for: {0}</ColonyManagerRedux.Production.LinkedDemandBufferCount>
+    <ColonyManagerRedux.Production.LinkedDemandBufferCount.Tip>How many of this job's own target a linked producer should keep enough ingredient stock to build from empty, instead of sizing stock to fully refill this job's entire target from scratch. Lower keeps less raw material sitting around; higher smooths over bigger gaps between the producer job's own runs.</ColonyManagerRedux.Production.LinkedDemandBufferCount.Tip>
+    <ColonyManagerRedux.Production.AutoTargetFromLinks>Auto-set target from linked jobs</ColonyManagerRedux.Production.AutoTargetFromLinks>
+    <ColonyManagerRedux.Production.AutoTargetFromLinks.Tip>Automatically compute this job's target count from how much every job linking to it currently needs, instead of setting it manually.</ColonyManagerRedux.Production.AutoTargetFromLinks.Tip>
+    <ColonyManagerRedux.Production.AutoTargetFromLinks.ComputedTarget>Target (auto): {0}</ColonyManagerRedux.Production.AutoTargetFromLinks.ComputedTarget>
+    <ColonyManagerRedux.Production.AutoTargetFromLinks.ComputedTarget.Tip>Computed from every linked job's current demand. Only updates when this job is next processed by the manager, not instantly as linked jobs change - turn off "Auto-set target from linked jobs" to set this manually instead.</ColonyManagerRedux.Production.AutoTargetFromLinks.ComputedTarget.Tip>
+    <ColonyManagerRedux.Production.AutoRestrictIngredientsFromLinks>Restrict ingredients to what's needed</ColonyManagerRedux.Production.AutoRestrictIngredientsFromLinks>
+    <ColonyManagerRedux.Production.AutoRestrictIngredientsFromLinks.Tip>Automatically restrict this job's allowed ingredients to only those that produce something at least one linked job currently allows, instead of leaving every ingredient enabled regardless of whether anything downstream can use it. E.g. if linked jobs only allow bear and muffalo meat, a "butcher creature" job with this on only butchers bear and muffalo corpses. Only has an effect for recipes with a real ingredient-to-output mapping (like butchery); other recipes are unaffected. Only updates when this job is next processed by the manager, and only while at least one linked job wants something - your own ingredient choices are left alone otherwise.</ColonyManagerRedux.Production.AutoRestrictIngredientsFromLinks.Tip>
+    <ColonyManagerRedux.Production.DemandAggregation.Sum>Sum of demand</ColonyManagerRedux.Production.DemandAggregation.Sum>
+    <ColonyManagerRedux.Production.DemandAggregation.Sum.Tip>Target enough to satisfy every linked job at once. Safer against multiple jobs depleting stock at the same time, at the cost of more production.</ColonyManagerRedux.Production.DemandAggregation.Sum.Tip>
+    <ColonyManagerRedux.Production.DemandAggregation.MaxOfConsumers>Highest single demand</ColonyManagerRedux.Production.DemandAggregation.MaxOfConsumers>
+    <ColonyManagerRedux.Production.DemandAggregation.MaxOfConsumers.Tip>Target only as much as the single most demanding linked job needs. Economizes colonist effort, at the risk of occasional shortfalls when multiple linked jobs draw stock down at once.</ColonyManagerRedux.Production.DemandAggregation.MaxOfConsumers.Tip>
+</LanguageData>

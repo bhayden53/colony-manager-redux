@@ -3,3 +3,4 @@
 
 [assembly: InternalsVisibleTo("ColonyManagerRedux.AnimalGenetics")]
 [assembly: InternalsVisibleTo("ColonyManagerRedux.GroupHunt")]
+[assembly: InternalsVisibleTo("ColonyManagerRedux.Tests")]

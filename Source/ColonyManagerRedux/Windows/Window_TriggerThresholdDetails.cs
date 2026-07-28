@@ -10,6 +10,8 @@ namespace ColonyManagerRedux;
 [HotSwappable]
 public class WindowTriggerThresholdDetails(Trigger_Threshold trigger) : Window
 {
+    private const string TargetCountControlName = "WindowTriggerThresholdDetails_TargetCount";
+
     private string _input = "";
     private readonly Trigger_Threshold _trigger = trigger;
 
@@ -50,8 +52,6 @@ public class WindowTriggerThresholdDetails(Trigger_Threshold trigger) : Window
             Constants.ListEntryHeight
         );
 
-        buttonRect.x -= Constants.SmallIconSize + Constants.Margin;
-
         // draw thingfilter
         ThingFilterUI.DoThingFilterConfigWindow(
             filterRect,
@@ -78,25 +78,43 @@ public class WindowTriggerThresholdDetails(Trigger_Threshold trigger) : Window
         // draw operator button
         if (Widgets.ButtonText(buttonRect, _trigger.OpString))
         {
-            var list = new List<FloatMenuOption>
+            var list = new List<FloatMenuOption>();
+            if (_trigger.SupportsOp(Trigger_Threshold.Ops.LowerThan))
             {
-                new(
-                    "ColonyManagerRedux.Threshold.LowerThan".Translate(),
-                    () => _trigger.Op = Trigger_Threshold.Ops.LowerThan
-                ),
-                new(
-                    "ColonyManagerRedux.Threshold.EqualTo".Translate(),
-                    () => _trigger.Op = Trigger_Threshold.Ops.Equals
-                ),
-                new(
-                    "ColonyManagerRedux.Threshold.NotEqualTo".Translate(),
-                    () => _trigger.Op = Trigger_Threshold.Ops.NotEquals
-                ),
-                new(
-                    "ColonyManagerRedux.Threshold.GreaterThan".Translate(),
-                    () => _trigger.Op = Trigger_Threshold.Ops.HigherThan
-                ),
-            };
+                list.Add(
+                    new(
+                        "ColonyManagerRedux.Threshold.LowerThan".Translate(),
+                        () => _trigger.Op = Trigger_Threshold.Ops.LowerThan
+                    )
+                );
+            }
+            if (_trigger.SupportsOp(Trigger_Threshold.Ops.Equals))
+            {
+                list.Add(
+                    new(
+                        "ColonyManagerRedux.Threshold.EqualTo".Translate(),
+                        () => _trigger.Op = Trigger_Threshold.Ops.Equals
+                    )
+                );
+            }
+            if (_trigger.SupportsOp(Trigger_Threshold.Ops.NotEquals))
+            {
+                list.Add(
+                    new(
+                        "ColonyManagerRedux.Threshold.NotEqualTo".Translate(),
+                        () => _trigger.Op = Trigger_Threshold.Ops.NotEquals
+                    )
+                );
+            }
+            if (_trigger.SupportsOp(Trigger_Threshold.Ops.HigherThan))
+            {
+                list.Add(
+                    new(
+                        "ColonyManagerRedux.Threshold.GreaterThan".Translate(),
+                        () => _trigger.Op = Trigger_Threshold.Ops.HigherThan
+                    )
+                );
+            }
             Find.WindowStack.Add(new FloatMenu(list));
         }
         string? opTooltip = null;
@@ -114,20 +132,16 @@ public class WindowTriggerThresholdDetails(Trigger_Threshold trigger) : Window
         };
         TooltipHandler.TipRegion(buttonRect, opTooltip);
 
-        var iconRect = new Rect(
-            buttonRect.xMax + Constants.Margin,
-            0f,
-            Constants.SmallIconSize,
-            Constants.SmallIconSize
-        ).CenteredOnYIn(buttonRect);
-        TooltipHandler.TipRegion(iconRect, "ColonyManagerRedux.Threshold.Op.Warning".Translate());
-        GUI.color = _trigger.Op != Trigger_Threshold.Ops.LowerThan ? Resources.Orange : Color.grey;
-        GUI.DrawTexture(iconRect, Resources.Warning);
-        GUI.color = Color.white;
-
         // move operator button canvas for count input
-        buttonRect.x += Constants.SmallIconSize + Constants.Margin;
         buttonRect.x = buttonRect.xMax + Margin;
+
+        // if the field isn't being edited, re-sync it from the trigger so it picks up
+        // changes made elsewhere (e.g. the slider drawn on the main tab) instead of
+        // silently overwriting them with a stale cached value below
+        if (GUI.GetNameOfFocusedControl() != TargetCountControlName)
+        {
+            _input = _trigger.TargetCount.ToString(CultureInfo.InvariantCulture);
+        }
 
         // if current input is invalid color the element red
         var oldColor = GUI.color;
@@ -145,6 +159,7 @@ public class WindowTriggerThresholdDetails(Trigger_Threshold trigger) : Window
         }
 
         // draw the input field
+        GUI.SetNextControlName(TargetCountControlName);
         _input = Widgets.TextField(buttonRect, _input);
         TooltipHandler.TipRegion(buttonRect, opTooltip);
         GUI.color = oldColor;

@@ -58,7 +58,10 @@ internal sealed class ManagerJob_Livestock_AnimalGenetics : ManagerJobComp
         float width
     )
     {
-        if (sectionColumn == ManagerTab_Livestock.LivestockOptions && section == "Culling")
+        if (
+            sectionColumn == ManagerTab_Livestock.LivestockOptions
+            && section == "CullingExceptions"
+        )
         {
             Widgets_Section.Section(
                 ref position,
@@ -108,28 +111,59 @@ internal sealed class ManagerJob_Livestock_AnimalGenetics : ManagerJobComp
         return listingStandard.CurHeight;
     }
 
+    private const float MinGeneValue = 0.0001f;
+    private const float MaxGeneValue = 0.999f;
+
     private float DoGeneSlider(Listing_Standard listingStandard, StatDef gene)
     {
         var startHeight = listingStandard.CurHeight;
 
-        var newValue = listingStandard.Slider(_values[gene], 0.0001f, 0.999f);
+        var newValue = listingStandard.Slider(_values[gene], MinGeneValue, MaxGeneValue);
 
         if (newValue == _values[gene])
         {
             return listingStandard.CurHeight - startHeight;
         }
 
-        _values[gene] = newValue;
-
-        var others = _values.Where(kv => kv.Key != gene).Sum(kv => kv.Value);
-        var modifier = (1.0f - newValue) / others;
-
-        foreach (var key in _values.Keys.ToList().Where(key => key != gene))
-        {
-            _values[key] = Math.Min(Math.Max(modifier * _values[key], 0.01f), 0.99f);
-        }
+        _values = RebalanceAfterSliderChange(_values, gene, newValue, MinGeneValue, MaxGeneValue);
 
         return listingStandard.CurHeight - startHeight;
+    }
+
+    // Redistributes 1 - newValue proportionally across the other genes, clamps each to
+    // [min, max], then re-normalizes the clamped others so the full set still sums to 1.0
+    // instead of drifting over repeated edits (regression test for the bug fixed in d3700fa).
+    internal static Dictionary<TKey, float> RebalanceAfterSliderChange<TKey>(
+        IReadOnlyDictionary<TKey, float> values,
+        TKey changedKey,
+        float newValue,
+        float min,
+        float max
+    )
+        where TKey : notnull
+    {
+        var result = new Dictionary<TKey, float>(values) { [changedKey] = newValue };
+
+        var otherKeys = result.Keys.Where(key => !key!.Equals(changedKey)).ToList();
+        var others = otherKeys.Sum(key => result[key]);
+        var modifier = (1.0f - newValue) / others;
+
+        foreach (var key in otherKeys)
+        {
+            result[key] = Math.Min(Math.Max(modifier * result[key], min), max);
+        }
+
+        var clampedOthersSum = otherKeys.Sum(key => result[key]);
+        if (clampedOthersSum > 0f)
+        {
+            var target = 1.0f - newValue;
+            foreach (var key in otherKeys)
+            {
+                result[key] = result[key] / clampedOthersSum * target;
+            }
+        }
+
+        return result;
     }
 
     private float DrawAnimalGeneticsOverridesSection(Vector2 pos, float width)
@@ -173,7 +207,20 @@ internal sealed class ManagerJob_Livestock_AnimalGenetics : ManagerJobComp
     }
 
     private float CalculatePreferenceScore(Pawn pawn) =>
-        AffectedStats.Sum(gene => GetGene(pawn, gene) * _values[gene]);
+        CalculatePreferenceScore(AffectedStats, _values, pawn, GetGene);
+
+    /// <summary>
+    /// Weighted dot-product of per-gene values against a pawn's actual gene stats: the score
+    /// used to sort/rank animals for taming and culling when the AnimalGenetics override is
+    /// active.
+    /// </summary>
+    internal static float CalculatePreferenceScore<TStat, TPawn>(
+        IEnumerable<TStat> affectedStats,
+        IReadOnlyDictionary<TStat, float> values,
+        TPawn pawn,
+        Func<TPawn, TStat, float> geneValue
+    )
+        where TStat : notnull => affectedStats.Sum(gene => geneValue(pawn, gene) * values[gene]);
 
     private static float GetGene(Pawn pawn, StatDef gene) =>
         gene == global::AnimalGenetics.AnimalGenetics.GatherYield

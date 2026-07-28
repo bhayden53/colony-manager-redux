@@ -69,6 +69,7 @@ internal sealed class AAAAManagerJobCompField(
     private bool _useAAAAEvacuation;
     private List<Area?> _previousAreas = [];
     private bool _hasWarnedAboutNullAreas;
+    private bool _hasWarnedAboutEmptyPreviousAreas;
 
     public void Initialize() => _useAAAAEvacuation = props.defaultValue;
 
@@ -201,21 +202,20 @@ internal sealed class AAAAManagerJobCompField(
             }
             else
             {
-                try
-                {
-                    jobAreaCollection.Clear();
-                    foreach (var safeArea in safeAreas)
-                    {
-                        jobAreaCollection.Add(safeArea);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    ColonyManagerReduxMod.Instance.LogException(
-                        $"[AAAAManagerJobComp] Error while changing job area for '{parent.Def.defName}' using field {jobAreaField.Name}",
-                        ex
-                    );
-                }
+                TrySwapCollectionContents(
+                    jobAreaCollection,
+                    safeAreas,
+                    ex =>
+                        ColonyManagerReduxMod.Instance.LogException(
+                            $"[AAAAManagerJobComp] Error while changing job area for '{parent.Def.defName}' using field {jobAreaField.Name}",
+                            ex
+                        ),
+                    restoreEx =>
+                        ColonyManagerReduxMod.Instance.LogException(
+                            $"[AAAAManagerJobComp] Error while restoring job area for '{parent.Def.defName}' using field {jobAreaField.Name} after a failed change",
+                            restoreEx
+                        )
+                );
             }
         }
     }
@@ -235,7 +235,16 @@ internal sealed class AAAAManagerJobCompField(
 
         if (jobAreaField.FieldType == typeof(Area))
         {
-            jobAreaField.SetValue(parent, _previousAreas[0]);
+            if (!TryGetAreaToRestore(_previousAreas, out var previousArea))
+            {
+                ColonyManagerReduxMod.Instance.LogWarningOnce(
+                    $"[AAAAManagerJobComp] Job '{parent.Def.defName}''s {jobAreaField.Name} had no previous area recorded, we can't restore the job area",
+                    ref _hasWarnedAboutEmptyPreviousAreas
+                );
+                return;
+            }
+
+            jobAreaField.SetValue(parent, previousArea);
             _previousAreas.Clear();
         }
         else if (typeof(ICollection<Area>).IsAssignableFrom(jobAreaField.FieldType))
@@ -359,7 +368,7 @@ internal sealed class AAAAManagerJobCompField(
         }
 
         ColonyManagerReduxMod.Instance.LogErrorOnce(
-            $"[AAAAManagerJobComp] Field '{props.jobAreaFieldName}' on job '{parent.Def.defName}' "
+            $"[AAAAManagerJobComp] Field '{fieldName}' on job '{parent.Def.defName}' "
                 + $"is of type {field.FieldType.Name}, but this field expects a boolean value.",
             ref hasReportedInvalidBooleanFieldType.RefValue
         );
@@ -367,15 +376,94 @@ internal sealed class AAAAManagerJobCompField(
         return null;
     }
 
+    /// <summary>
+    /// Replaces the contents of <paramref name="collection"/> with <paramref name="newContents"/>.
+    /// If the swap throws partway through, <paramref name="collection"/> is restored to its
+    /// original contents instead of being left partially cleared/filled. Generic over the item
+    /// type so this failure-recovery logic (the fix for a past regression where a failed area
+    /// swap could leave a job with a corrupted, partially-swapped allowed-areas collection) is
+    /// unit-testable without live RimWorld <see cref="Area"/> collections.
+    /// </summary>
+    internal static void TrySwapCollectionContents<T>(
+        ICollection<T> collection,
+        IReadOnlyList<T> newContents,
+        Action<Exception> onSwapFailed,
+        Action<Exception> onRestoreFailed
+    )
+    {
+        var originalContents = collection.ToList();
+        try
+        {
+            collection.Clear();
+            foreach (var item in newContents)
+            {
+                collection.Add(item);
+            }
+        }
+        catch (Exception ex)
+        {
+            onSwapFailed(ex);
+
+            try
+            {
+                collection.Clear();
+                foreach (var item in originalContents)
+                {
+                    collection.Add(item);
+                }
+            }
+            catch (Exception restoreEx)
+            {
+                onRestoreFailed(restoreEx);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Pulls the single area to restore off <paramref name="previousAreas"/>. Fails instead of
+    /// indexing blindly, guarding against normal-mode firing without a matching prior danger-mode
+    /// call (e.g. a comp added mid-danger-mode, or any desync in AAAA's watcher state) leaving
+    /// <paramref name="previousAreas"/> empty.
+    /// </summary>
+    internal static bool TryGetAreaToRestore<T>(IReadOnlyList<T?> previousAreas, out T? area)
+        where T : class
+    {
+        if (previousAreas.Count == 0)
+        {
+            area = null;
+            return false;
+        }
+
+        area = previousAreas[0];
+        return true;
+    }
+
     private Area_Allowed? GetSafeAreaFor(Area? previousArea) =>
         parent
             .Manager.map.areaManager.AllAreas.OfType<Area_Allowed>()
             .FirstOrDefault(area =>
-                Regex.IsMatch(
+                MatchesSafeAreaLabel(
                     area.Label,
-                    (previousArea == null ? "NoAreaAllowed".Translate() : previousArea.Label)
-                        + Utility.GetSuffix,
-                    RegexOptions.IgnoreCase | RegexOptions.ECMAScript
+                    previousArea == null
+                        ? "NoAreaAllowed".Translate().ToString()
+                        : previousArea.Label,
+                    Utility.GetSuffix
                 )
             );
+
+    // The area label may contain regex metacharacters (e.g. "Home (1)"), so it must be escaped
+    // before being used to build the match pattern. Regressed once in commit 3466824.
+    internal static string BuildSafeAreaPattern(string areaLabel, string suffixPattern) =>
+        Regex.Escape(areaLabel) + suffixPattern;
+
+    internal static bool MatchesSafeAreaLabel(
+        string candidateLabel,
+        string areaLabel,
+        string suffixPattern
+    ) =>
+        Regex.IsMatch(
+            candidateLabel,
+            BuildSafeAreaPattern(areaLabel, suffixPattern),
+            RegexOptions.IgnoreCase | RegexOptions.ECMAScript
+        );
 }

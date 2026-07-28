@@ -73,50 +73,25 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
 
     public float DrawAllowedBuildings(Vector2 pos, float width)
     {
-        var start = pos;
-
         var allowedBuildings = SelectedMiningJob.AllowedBuildings;
-        var allBuildings = SelectedMiningJob.AllDeconstructibleBuildings;
 
-        var rowRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
-        foreach (var building in allBuildings)
-        {
-            var toggleRect = rowRect;
-
-            if (ColonyManagerReduxMod.Settings.ShowInfoCardButtonsWherePossible)
+        return Utilities.DrawToggleDefList(
+            pos,
+            width,
+            SelectedMiningJob.AllDeconstructibleBuildings,
+            allowedBuildings.Contains,
+            (building, allow) => SelectedMiningJob.SetBuildingAllowed(building, allow),
+            building => building.LabelCap,
+            building => building.description,
+            (rect, building) =>
             {
-                // Info card button
-                var infoRect = new Rect(
-                    rowRect.xMin,
-                    rowRect.yMin + ((ListEntryHeight - SmallIconSize) / 2) - 2,
-                    SmallIconSize,
-                    SmallIconSize
-                );
-
-                if (Widgets.InfoCardButtonWorker(infoRect))
+                if (Widgets.InfoCardButtonWorker(rect))
                 {
                     var stuffDef = GenStuff.AllowedStuffsFor(building).RandomElement();
                     Find.WindowStack.Add(new Dialog_InfoCard(building, stuffDef));
                 }
-
-                toggleRect.xMin += SmallIconSize;
             }
-
-            Utilities.DrawToggle(
-                toggleRect,
-                building.LabelCap,
-                building.description,
-                allowedBuildings.Contains(building),
-                () =>
-                    SelectedMiningJob.SetBuildingAllowed(
-                        building,
-                        !allowedBuildings.Contains(building)
-                    )
-            );
-            rowRect.y += ListEntryHeight;
-        }
-
-        return rowRect.yMin - start.y;
+        );
     }
 
     public float DrawAllowedBuildingsShortcuts(Vector2 pos, float width)
@@ -143,42 +118,18 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
 
     public float DrawAllowedMinerals(Vector2 pos, float width)
     {
-        var start = pos;
-        // list of keys in allowed animals list (all animals in biome + visible animals on map)
         var allowedMinerals = SelectedMiningJob.AllowedMinerals;
 
-        // toggle for each animal
-        var rowRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
-        foreach (var mineral in Utilities_Mining.AllMinerals)
-        {
-            var toggleRect = rowRect;
-
-            if (ColonyManagerReduxMod.Settings.ShowInfoCardButtonsWherePossible)
-            {
-                // Info card button
-                var infoRect = new Rect(
-                    rowRect.xMin,
-                    rowRect.yMin + ((ListEntryHeight - SmallIconSize) / 2) - 2,
-                    SmallIconSize,
-                    SmallIconSize
-                );
-                _ = Widgets.InfoCardButton(infoRect, mineral);
-
-                toggleRect.xMin += SmallIconSize;
-            }
-
-            // draw the toggle
-            Utilities.DrawToggle(
-                toggleRect,
-                mineral.LabelCap,
-                new TipSignal(() => GetMineralTooltip(mineral), mineral.GetHashCode()),
-                allowedMinerals.Contains(mineral),
-                () => SelectedMiningJob.SetAllowMineral(mineral, !allowedMinerals.Contains(mineral))
-            );
-            rowRect.y += ListEntryHeight;
-        }
-
-        return rowRect.yMin - start.y;
+        return Utilities.DrawToggleDefList(
+            pos,
+            width,
+            SelectedMiningJob.AllMinerals,
+            allowedMinerals.Contains,
+            (mineral, allow) => SelectedMiningJob.SetAllowMineral(mineral, allow),
+            mineral => mineral.LabelCap,
+            mineral => new TipSignal(() => GetMineralTooltip(mineral), mineral.GetHashCode()),
+            (rect, mineral) => Widgets.InfoCardButton(rect, mineral)
+        );
     }
 
     private readonly List<ThingDef> _tmpThings = [];
@@ -191,7 +142,7 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
 
         // list of keys in allowed animals list (all animals in biome + visible animals on map)
         var allowedMinerals = SelectedMiningJob.AllowedMinerals;
-        var allMinerals = Utilities_Mining.AllMinerals;
+        var allMinerals = SelectedMiningJob.AllMinerals;
 
         var rowRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
 
@@ -303,23 +254,21 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
                 Widgets.DrawRectFast(labelRect, ColorLibrary.SkyBlue.ToTransparent(.5f));
             });
 
-            if (!top)
-            {
-                DrawOrderTooltips(upRect);
-                if (Widgets.ButtonImage(upRect, Resources.ArrowUp))
-                {
-                    swap = (i, i - 1);
-                }
-            }
+            _ = Utilities.DrawReorderButton(
+                upRect,
+                Resources.ArrowUp,
+                "ColonyManagerRedux.Task.IncreasePriority".Translate(),
+                top,
+                () => swap = (i, i - 1)
+            );
 
-            if (!bottom)
-            {
-                DrawOrderTooltips(downRect, increase: false);
-                if (Widgets.ButtonImage(downRect, Resources.ArrowDown))
-                {
-                    swap = (i, i + 1);
-                }
-            }
+            _ = Utilities.DrawReorderButton(
+                downRect,
+                Resources.ArrowDown,
+                "ColonyManagerRedux.Task.DecreasePriority".Translate(),
+                bottom,
+                () => swap = (i, i + 1)
+            );
 
             IlyvionWidgets.Label(
                 labelRect,
@@ -342,18 +291,6 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
 
     public float DrawTaskPriorityOrder(ManagerJob_Mining job, Vector2 pos, float width) =>
         DrawTaskPriorityOrder(job.TaskPriorityOrder, pos, width);
-
-    private static void DrawOrderTooltips(Rect step, bool increase = true)
-    {
-        if (increase)
-        {
-            TooltipHandler.TipRegion(step, "ColonyManagerRedux.Task.IncreasePriority".Translate());
-        }
-        else
-        {
-            TooltipHandler.TipRegion(step, "ColonyManagerRedux.Task.DecreasePriority".Translate());
-        }
-    }
 
     public float DrawMining(ManagerJob_Mining job, Vector2 pos, float width)
     {
@@ -472,6 +409,13 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
     {
         var start = pos;
         AreaAllowedGUI.DoAllowedAreaSelectors(ref pos, width, ref job.MiningArea, 5, Manager);
+        Utilities.DrawToggle(
+            ref pos,
+            width,
+            "ColonyManagerRedux.InvertArea".Translate(),
+            "ColonyManagerRedux.InvertArea.Tip".Translate(),
+            ref job.InvertMiningArea
+        );
         return pos.y - start.y;
     }
 
@@ -728,6 +672,25 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
             SelectedMiningJob.RefreshAllBuildingsAndMinerals();
         }
 
+        var mineralsPadlockRect = new Rect(
+            refreshRect.x - (SmallIconSize + 1) - (2 * Margin),
+            position.y + Margin,
+            SmallIconSize + 1,
+            SmallIconSize
+        );
+        if (
+            Widgets.ButtonImage(
+                mineralsPadlockRect,
+                SelectedMiningJob.MineralsLockedToMap
+                    ? Resources.PadlockClosed
+                    : Resources.PadlockOpen,
+                Color.grey
+            )
+        )
+        {
+            SelectedMiningJob.MineralsLockedToMap = !SelectedMiningJob.MineralsLockedToMap;
+        }
+
         Widgets_Section.Section(
             ref position,
             width,
@@ -746,6 +709,25 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
                 out position,
                 out width
             );
+
+            var buildingsPadlockRect = new Rect(
+                position.x + width - SmallIconSize - (2 * Margin),
+                position.y + Margin,
+                SmallIconSize + 1,
+                SmallIconSize
+            );
+            if (
+                Widgets.ButtonImage(
+                    buildingsPadlockRect,
+                    SelectedMiningJob.BuildingsLockedToMap
+                        ? Resources.PadlockClosed
+                        : Resources.PadlockOpen,
+                    Color.grey
+                )
+            )
+            {
+                SelectedMiningJob.BuildingsLockedToMap = !SelectedMiningJob.BuildingsLockedToMap;
+            }
 
             Widgets_Section.Section(
                 ref position,

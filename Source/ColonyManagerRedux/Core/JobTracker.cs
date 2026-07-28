@@ -42,12 +42,15 @@ public class JobTracker(Manager manager) : IExposable
     }
 
     /// <summary>
-    /// Gets a read-only collection of all manager jobs associated with this tracker.
+    /// Gets a read-only collection of all manager jobs associated with this tracker, in priority
+    /// order (see <see cref="CleanPriorities"/> for the invariant that keeps it that way).
     /// </summary>
     public IEnumerable<ManagerJob> Jobs => JobList.AsReadOnly();
 
+    // Jobs is always kept physically sorted by Priority (see CleanPriorities), so this can filter
+    // without a separate OrderBy.
     private IEnumerable<ManagerJob> JobsInOrderOfPriority =>
-        Jobs.Where(mj => !mj.IsSuspended && mj.ShouldDoNow).OrderBy(mj => mj.Priority);
+        Jobs.Where(mj => !mj.IsSuspended && mj.ShouldDoNow);
 
     /// <summary>
     /// Gets a value indicating whether there are no jobs in the job tracker.
@@ -156,7 +159,17 @@ public class JobTracker(Manager manager) : IExposable
 
         if (cleanup)
         {
-            job.CleanUp();
+            try
+            {
+                job.CleanUp();
+            }
+            catch (Exception err)
+            {
+                ColonyManagerReduxMod.Instance.LogException(
+                    $"ManagerJob caused exception during {nameof(ManagerJob.CleanUp)}",
+                    err
+                );
+            }
         }
 
         _ = JobList.Remove(job);
@@ -167,7 +180,9 @@ public class JobTracker(Manager manager) : IExposable
     /// Returns an ordered enumerable of jobs of the specified type.
     /// </summary>
     /// <typeparam name="T">The type of ManagerJob to filter by.</typeparam>
-    public IEnumerable<T> JobsOfType<T>() => Jobs.OrderBy(job => job.Priority).OfType<T>();
+    // Jobs is always kept physically sorted by Priority (see CleanPriorities), so OfType alone
+    // preserves that order without needing to sort again here.
+    public IEnumerable<T> JobsOfType<T>() => Jobs.OfType<T>();
 
     internal (int lowest, int highest) GetBoundsForJobsOfType<T>()
         where T : ManagerJob => Jobs.OfType<T>().Select(j => j.Priority).MinAndMax();
@@ -185,22 +200,64 @@ public class JobTracker(Manager manager) : IExposable
     public bool IsRunningJobs { get; private set; }
 
     /// <summary>
-    ///     Call the worker for the next available job
+    /// Carries state gathered for a job between
+    /// <see cref="TryGatherNextJobWork(AnyBoxed{PendingJobWork})"/> and the
+    /// later matching call to <see cref="TryExecuteJobWork"/>.
     /// </summary>
-    internal Coroutine? TryDoNextJob()
+#pragma warning disable CA1034 // Nested types should not be visible; this type only makes sense alongside JobTracker
+    public sealed class PendingJobWork(
+        ManagerJob job,
+        ManagerLog log,
+        bool wasCompleted,
+        bool responsibleForFlag
+    )
+#pragma warning restore CA1034
+    {
+        internal ManagerJob Job { get; } = job;
+        internal ManagerLog Log { get; } = log;
+        internal bool WasCompleted { get; } = wasCompleted;
+        internal bool ResponsibleForFlag { get; } = responsibleForFlag;
+
+        // True if this job doesn't implement the two-phase API; its obsolete
+        // TryDoJobCoroutine fallback is run in full during the execute step
+        // since its body isn't guaranteed to be free of game-state mutation.
+        internal bool IsLegacyFallback { get; set; }
+        internal object? GatheredData { get; set; }
+    }
+
+    /// <summary>
+    ///     Gather the information needed for the next available job to do its work, without
+    ///     changing anything in the game. Must be followed by a matching call to
+    ///     <see cref="TryExecuteJobWork"/> using the same <see cref="PendingJobWork"/>.
+    /// </summary>
+    internal Coroutine? TryGatherNextJobWork(AnyBoxed<PendingJobWork?> pendingWork) =>
+        TryGatherNextJobWork(pendingWork, null);
+
+    // The responsibleForFlag parameter is threaded through explicitly (once computed) rather
+    // than recomputed from !IsRunningJobs on every call: the exception-recovery branches below
+    // recurse on the same pendingWork chain after IsRunningJobs has already been set true
+    // by this same call chain, so recomputing it there would always yield false and the
+    // chain would never reset IsRunningJobs once it finally succeeds or bottoms out. It's passed
+    // in as a nullable override rather than computed eagerly by the caller, so that - matching
+    // the pre-two-phase-split code - it's only read from IsRunningJobs lazily, on the coroutine's
+    // first pump, rather than at the moment this method is called (which, since the returned
+    // Coroutine isn't necessarily pumped immediately, could otherwise observe a stale value).
+    private Coroutine? TryGatherNextJobWork(
+        AnyBoxed<PendingJobWork?> pendingWork,
+        bool? responsibleForFlagOverride
+    )
     {
         var job = NextJob;
         ColonyManagerReduxMod.Instance.LogVerboseMessage(
             $"Manager.TryDoWork called with {job} as next job."
         );
-        return job == null ? null : TryDoNextJobInner();
+        return job == null ? null : TryGatherNextJobWorkInner();
 
-        Coroutine TryDoNextJobInner()
+        Coroutine TryGatherNextJobWorkInner()
         {
-            var responsibleForFlag = !IsRunningJobs;
+            var responsibleForFlag = responsibleForFlagOverride ?? !IsRunningJobs;
             IsRunningJobs = true;
 
-            // perform next job if no action was taken
             string jobLogLabel = null!;
             try
             {
@@ -210,17 +267,19 @@ public class JobTracker(Manager manager) : IExposable
             {
                 ColonyManagerReduxMod.Instance.LogError(
                     "Suspending manager job because it errored on "
-                        + $"{nameof(TryDoNextJob)}: \n{err}"
+                        + $"{nameof(TryGatherNextJobWork)}: \n{err}"
                 );
                 job.IsSuspended = true;
                 job.CausedException = err;
             }
             if (job.CausedException != null)
             {
-                yield return (TryDoNextJob() ?? []).ResumeWhenOtherCoroutineIsCompleted(
-                    debugHandle: $"TryDoNextJobAfterException1({job.GetUniqueLoadID()})"
+                yield return (
+                    TryGatherNextJobWork(pendingWork, responsibleForFlag) ?? []
+                ).ResumeWhenOtherCoroutineIsCompleted(
+                    debugHandle: $"TryGatherNextJobWorkAfterException1({job.GetUniqueLoadID()})"
                 );
-                if (responsibleForFlag)
+                if (responsibleForFlag && pendingWork.Value == null)
                 {
                     IsRunningJobs = false;
                 }
@@ -228,21 +287,35 @@ public class JobTracker(Manager manager) : IExposable
             }
 
             ManagerLog log = new(job) { LogLabel = jobLogLabel };
-            Boxed<bool> workDone = new(false);
-
             var wasCompleted = job.JobState == ManagerJobState.Completed;
+            var pending = new PendingJobWork(job, log, wasCompleted, responsibleForFlag);
+
+            AnyBoxed<object?> data = new(null);
             Coroutine coroutine = null!;
             try
             {
-                ColonyManagerReduxMod.Instance.LogVerboseMessage($"Setting up job's coroutine.");
-                coroutine =
-                    job.TryDoJobCoroutine(log, workDone) ?? TryDoJobTheOldWay(job, log, workDone);
+                ColonyManagerReduxMod.Instance.LogVerboseMessage(
+                    $"Setting up job's gather coroutine."
+                );
+                var outcome = JobPhaseOutcome.For(job.GatherJobDataCoroutine(log, data));
+                coroutine = outcome.Match(
+                    r => r.Value,
+                    _ =>
+                    {
+                        // Legacy (obsolete TryDoJobCoroutine) jobs mutate game state in a single
+                        // step, so none of that can safely run during gather; defer running the
+                        // whole thing to the execute phase instead, same as a two-phase job's real
+                        // mutations would be.
+                        pending.IsLegacyFallback = true;
+                        return [];
+                    }
+                );
             }
             catch (Exception err)
             {
                 ColonyManagerReduxMod.Instance.LogError(
                     "Suspending manager job because it errored on setting up "
-                        + $"{nameof(TryDoNextJob)}: \n{err}"
+                        + $"{nameof(TryGatherNextJobWork)}: \n{err}"
                 );
                 job.IsSuspended = true;
                 job.CausedException = err;
@@ -252,13 +325,12 @@ public class JobTracker(Manager manager) : IExposable
                 ColonyManagerReduxMod.Instance.LogVerboseMessage(
                     $"Since setting up the job caused an exception, let's try to do the next job."
                 );
-                yield return (TryDoNextJob() ?? []).ResumeWhenOtherCoroutineIsCompleted(
-                    debugHandle: $"TryDoNextJobAfterException2({job.GetUniqueLoadID()})"
+                yield return (
+                    TryGatherNextJobWork(pendingWork, responsibleForFlag) ?? []
+                ).ResumeWhenOtherCoroutineIsCompleted(
+                    debugHandle: $"TryGatherNextJobWorkAfterException2({job.GetUniqueLoadID()})"
                 );
-                ColonyManagerReduxMod.Instance.LogVerboseMessage(
-                    $"Back from the next job after the exception."
-                );
-                if (responsibleForFlag)
+                if (responsibleForFlag && pendingWork.Value == null)
                 {
                     IsRunningJobs = false;
                 }
@@ -266,96 +338,257 @@ public class JobTracker(Manager manager) : IExposable
             }
 
             ColonyManagerReduxMod.Instance.LogVerboseMessage(
-                $"Waiting for job's coroutine to complete."
+                $"Waiting for job's gather coroutine to complete."
             );
             var handle = MultiTickCoroutineManager.StartCoroutine(
                 coroutine,
-                debugHandle: $"TryDoNextJob({job.GetUniqueLoadID()})"
+                debugHandle: $"TryGatherNextJobWork({job.GetUniqueLoadID()})"
             );
             yield return handle.ResumeWhenOtherCoroutineIsCompleted();
-            ColonyManagerReduxMod.Instance.LogVerboseMessage($"Job's coroutine completed.");
+            ColonyManagerReduxMod.Instance.LogVerboseMessage($"Job's gather coroutine completed.");
 
             if (handle.Exception is Exception err2)
             {
                 ColonyManagerReduxMod.Instance.LogError(
-                    "Suspending manager job because it errored on running "
-                        + $"{nameof(TryDoNextJob)}: \n{err2}"
+                    "Suspending manager job because it errored on gathering "
+                        + $"{nameof(TryGatherNextJobWork)}: \n{err2}"
                 );
                 job.IsSuspended = true;
                 job.CausedException = err2;
 
                 ColonyManagerReduxMod.Instance.LogVerboseMessage(
-                    $"Since running the job caused an exception, let's try to do the next job."
+                    $"Since gathering the job caused an exception, let's try to do the next job."
                 );
-                yield return (TryDoNextJob() ?? []).ResumeWhenOtherCoroutineIsCompleted(
-                    debugHandle: $"TryDoNextJobAfterException3({job.GetUniqueLoadID()})"
+                yield return (
+                    TryGatherNextJobWork(pendingWork, responsibleForFlag) ?? []
+                ).ResumeWhenOtherCoroutineIsCompleted(
+                    debugHandle: $"TryGatherNextJobWorkAfterException3({job.GetUniqueLoadID()})"
                 );
-                ColonyManagerReduxMod.Instance.LogVerboseMessage(
-                    $"Back from the next job after the exception."
-                );
-                if (responsibleForFlag)
+                if (responsibleForFlag && pendingWork.Value == null)
                 {
                     IsRunningJobs = false;
                 }
                 yield break;
             }
 
-            if (!wasCompleted || job.JobState != ManagerJobState.Completed)
+            pending.GatheredData = data.Value;
+            pendingWork.Value = pending;
+        }
+    }
+
+    /// <summary>
+    ///     Execute the work gathered by a preceding call to
+    ///     <see cref="TryGatherNextJobWork(AnyBoxed{PendingJobWork})"/>
+    ///     for the same job, applying whatever changes it decided on.
+    /// </summary>
+    internal Coroutine TryExecuteJobWork(PendingJobWork pending)
+    {
+        var job = pending.Job;
+        var log = pending.Log;
+        Boxed<bool> workDone = new(false);
+
+        if (pending.IsLegacyFallback || pending.GatheredData != null)
+        {
+            Coroutine? executeCoroutine = null;
+            try
             {
-                // Don't log jobs where the state is Completed both before and after TryDoJob;
-                // those TryDoJobs are only for checking whether a job should be resumed again, and
-                // it was decided we weren't about to resume yet.
                 ColonyManagerReduxMod.Instance.LogVerboseMessage(
-                    $"Since the job did something, let's log it."
+                    $"Setting up job's execute coroutine."
                 );
-                log._workDone = workDone;
-                foreach (var jobLogger in _manager.CompsOfType<IJobLogger>())
+                executeCoroutine = pending.IsLegacyFallback
+                    // The obsolete fallback mutates game state in one step, so - unlike a
+                    // two-phase job - it only runs now, gated behind the execute phase's
+                    // timing, instead of during gather.
+#pragma warning disable CS0618 // Type or member is obsolete
+                    ? job.TryDoJobCoroutine(log, workDone)
+#pragma warning restore CS0618
+                    : job.ExecuteJobDataCoroutine(log, pending.GatheredData, workDone);
+            }
+            catch (Exception err)
+            {
+                ColonyManagerReduxMod.Instance.LogError(
+                    "Suspending manager job because it errored on setting up "
+                        + $"{nameof(TryExecuteJobWork)}: \n{err}"
+                );
+                job.IsSuspended = true;
+                job.CausedException = err;
+            }
+
+            if (job.CausedException == null)
+            {
+                var outcome = JobPhaseOutcome.For(executeCoroutine);
+                if (outcome is not JobPhaseOutcome.Ready { Value: var readyExecuteCoroutine })
                 {
-                    jobLogger.AddLog(log);
+                    ColonyManagerReduxMod.Instance.LogError(
+                        $"Manager job {job.GetUniqueLoadID()} ({job.GetType().Name}) "
+                            + $"implements neither the two-phase {nameof(ManagerJob.GatherJobDataCoroutine)} "
+                            + $"API nor the (obsolete) {nameof(ManagerJob.TryDoJobCoroutine)} "
+                            + "fallback, so it cannot do any work. Suspending it."
+                    );
+                    job.IsSuspended = true;
+                    job.CausedException = new NotImplementedException(
+                        $"{job.GetType().Name} does not implement "
+                            + $"{nameof(ManagerJob.GatherJobDataCoroutine)} or "
+                            + $"{nameof(ManagerJob.TryDoJobCoroutine)}."
+                    );
+                }
+                else
+                {
+                    ColonyManagerReduxMod.Instance.LogVerboseMessage(
+                        $"Waiting for job's execute coroutine to complete."
+                    );
+                    var handle = MultiTickCoroutineManager.StartCoroutine(
+                        readyExecuteCoroutine,
+                        debugHandle: $"TryExecuteJobWork({job.GetUniqueLoadID()})"
+                    );
+                    yield return handle.ResumeWhenOtherCoroutineIsCompleted();
+                    ColonyManagerReduxMod.Instance.LogVerboseMessage(
+                        $"Job's execute coroutine completed."
+                    );
+
+                    if (handle.Exception is Exception err2)
+                    {
+                        ColonyManagerReduxMod.Instance.LogError(
+                            "Suspending manager job because it errored on executing "
+                                + $"{nameof(TryExecuteJobWork)}: \n{err2}"
+                        );
+                        job.IsSuspended = true;
+                        job.CausedException = err2;
+                    }
                 }
             }
+        }
 
-            // mark job as dealt with
+        if (job.CausedException != null)
+        {
             ColonyManagerReduxMod.Instance.LogVerboseMessage(
-                $"Mark the job as having been updated."
+                $"Since executing the job caused an exception, let's try to do the next job."
             );
-            job.Touch();
-
-            if (!workDone)
+            AnyBoxed<PendingJobWork?> nextPending = new(null);
+            yield return (
+                TryGatherNextJobWork(nextPending) ?? []
+            ).ResumeWhenOtherCoroutineIsCompleted(
+                debugHandle: $"TryExecuteJobWorkAfterException({job.GetUniqueLoadID()})"
+            );
+            if (nextPending.Value != null)
             {
-                ColonyManagerReduxMod.Instance.LogVerboseMessage(
-                    $"Since the job did not do any work, let's try to do the next job."
-                );
-                yield return (TryDoNextJob() ?? []).ResumeWhenOtherCoroutineIsCompleted(
-                    debugHandle: $"TryDoNextJobAfterNoWorkDone({job.GetUniqueLoadID()})"
-                );
-                ColonyManagerReduxMod.Instance.LogVerboseMessage(
-                    $"Back from the next job after the one with no work done."
-                );
+                yield return TryExecuteJobWork(nextPending.Value)
+                    .ResumeWhenOtherCoroutineIsCompleted();
             }
-
-            if (responsibleForFlag)
+            if (pending.ResponsibleForFlag)
             {
                 IsRunningJobs = false;
             }
-        }
-
-        static Coroutine TryDoJobTheOldWay(ManagerJob job, ManagerLog log, Boxed<bool> workDone)
-        {
-#pragma warning disable CS0618 // This is the one place we are allowed to call it
-            workDone.Value = job.TryDoJob(log);
-#pragma warning restore CS0618
             yield break;
         }
-    }
 
-    private void CleanPriorities()
-    {
-        foreach (var (job, priority) in Jobs.OrderBy(mj => mj.Priority).Select((j, i) => (j, i)))
+        if (ShouldLogJobRun(pending.WasCompleted, job.JobState))
         {
-            job.Priority = priority;
+            // Don't log jobs where the state is Completed both before and after; those runs
+            // are only for checking whether a job should be resumed again, and it was
+            // decided we weren't about to resume yet.
+            ColonyManagerReduxMod.Instance.LogVerboseMessage(
+                $"Since the job did something, let's log it."
+            );
+            log._workDone = workDone;
+            foreach (var jobLogger in _manager.CompsOfType<IJobLogger>())
+            {
+                jobLogger.AddLog(log);
+            }
+        }
+
+        // mark job as dealt with
+        ColonyManagerReduxMod.Instance.LogVerboseMessage($"Mark the job as having been updated.");
+        job.Touch();
+
+        if (!workDone)
+        {
+            ColonyManagerReduxMod.Instance.LogVerboseMessage(
+                $"Since the job did not do any work, let's try to do the next job."
+            );
+            AnyBoxed<PendingJobWork?> nextPending = new(null);
+            yield return (
+                TryGatherNextJobWork(nextPending) ?? []
+            ).ResumeWhenOtherCoroutineIsCompleted(
+                debugHandle: $"TryExecuteJobWorkAfterNoWorkDone({job.GetUniqueLoadID()})"
+            );
+            if (nextPending.Value != null)
+            {
+                yield return TryExecuteJobWork(nextPending.Value)
+                    .ResumeWhenOtherCoroutineIsCompleted();
+            }
+            ColonyManagerReduxMod.Instance.LogVerboseMessage(
+                $"Back from the next job after the one with no work done."
+            );
+        }
+
+        if (pending.ResponsibleForFlag)
+        {
+            IsRunningJobs = false;
         }
     }
+
+    // Suppresses logging a job run that was Completed both before and after TryDoJob; those
+    // runs are only checking whether a job should be resumed and didn't actually do anything.
+    internal static bool ShouldLogJobRun(bool wasCompletedBefore, ManagerJobState stateAfter) =>
+        !wasCompletedBefore || stateAfter != ManagerJobState.Completed;
+
+    // Renumbers priorities densely from 0 (preserving relative priority order) and physically
+    // re-sorts the backing list to match, so Jobs/JobList/JobsOfType<T> can always be trusted as
+    // already priority-ordered instead of every read site needing its own OrderBy.
+    //
+    // Priorities are a single space shared across every job type (Add assigns MaxPriority + 1
+    // globally, not per-type), while Reprioritize/SwitchPriorities (used by Top/Bottom/Increase/
+    // DecreasePriority) only mutate Priority fields on same-type jobs without moving list entries.
+    // So after one of those calls the list can be physically out of order relative to the newly
+    // assigned priorities; this is the one place - called after every mutating operation, plus
+    // post-load - that reconciles physical order back to priority order for every job, not just
+    // the ones that were just touched.
+    private void CleanPriorities()
+    {
+        var jobList = JobList;
+        var currentPriorities = new int[jobList.Count];
+        for (var i = 0; i < jobList.Count; i++)
+        {
+            currentPriorities[i] = jobList[i].Priority;
+        }
+
+        var newPriorities = ComputeCleanedPriorities(currentPriorities);
+        for (var i = 0; i < jobList.Count; i++)
+        {
+            jobList[i].Priority = newPriorities[i];
+        }
+
+        // ComputeSortOrder on the old priorities yields the same order as on the new (dense) ones
+        // -- the renumbering above preserves relative order, it's a monotonic relabeling.
+        var sortOrder = ComputeSortOrder(currentPriorities);
+        var sortedJobs = new ManagerJob[jobList.Count];
+        for (var rank = 0; rank < sortOrder.Length; rank++)
+        {
+            sortedJobs[rank] = jobList[sortOrder[rank]];
+        }
+        jobList.Clear();
+        jobList.AddRange(sortedJobs);
+    }
+
+    // Renumbers priorities densely from 0, preserving the relative order jobs are already in
+    // (ties broken by original position, matching the stable sort this replaced).
+    internal static int[] ComputeCleanedPriorities(IReadOnlyList<int> currentPrioritiesInOrder)
+    {
+        var order = ComputeSortOrder(currentPrioritiesInOrder);
+        var result = new int[currentPrioritiesInOrder.Count];
+        for (var rank = 0; rank < order.Length; rank++)
+        {
+            result[order[rank]] = rank;
+        }
+        return result;
+    }
+
+    // Returns the indices of `priorities` in ascending-priority visiting order (ties broken by
+    // original position) -- i.e. applying this as a permutation to the original sequence
+    // physically sorts it by priority.
+    internal static int[] ComputeSortOrder(IReadOnlyList<int> priorities) =>
+        [.. Enumerable.Range(0, priorities.Count).OrderBy(i => priorities[i])];
 
     private static void SwitchPriorities(ManagerJob a, ManagerJob b) =>
         (b.Priority, a.Priority) = (a.Priority, b.Priority);
@@ -371,24 +604,59 @@ public class JobTracker(Manager manager) : IExposable
             jobsOfTypeCount < Constants.MaxStackallocSize
                 ? stackalloc int[jobsOfTypeCount]
                 : new int[jobsOfTypeCount];
-        foreach (var (j, i) in Jobs.OfType<T>().OrderBy(j => j.Priority).Select((j, i) => (j, i)))
+        var movedIndex = -1;
+        // Jobs is always kept physically sorted by Priority (see CleanPriorities), so OfType
+        // alone already yields this type's jobs in priority order.
+        foreach (var (j, i) in Jobs.OfType<T>().Select((j, i) => (j, i)))
         {
             jobsOfType[i] = j;
             priorities[i] = j.Priority;
+            if (j == job)
+            {
+                movedIndex = i;
+            }
         }
 
-        // make sure our job is on top.
-        job.Priority = newPriority;
-
-        // re-sort
-        IlyvionArray.SortBy(jobsOfType.Arr, 0, jobsOfTypeCount, j => j.Priority);
+        var newPriorities = ComputeReprioritizedPriorities(
+            priorities.ToArray(),
+            movedIndex,
+            newPriority
+        );
 
         // fill in priorities, making sure we don't affect other types.
         for (var i = 0; i < jobsOfTypeCount; i++)
         {
-            jobsOfType[i].Priority = priorities[i];
+            jobsOfType[i].Priority = newPriorities[i];
         }
         CleanPriorities();
+    }
+
+    // Moves the job at `movedIndex` (within the ascending-by-priority `oldPrioritiesAscending`
+    // list) to `newPriorityForMoved`, then redistributes the original set of priority values
+    // across the resulting order, so other same-type jobs' priority values are otherwise
+    // untouched (they still get renumbered densely afterwards by CleanPriorities).
+    internal static int[] ComputeReprioritizedPriorities(
+        IReadOnlyList<int> oldPrioritiesAscending,
+        int movedIndex,
+        int newPriorityForMoved
+    )
+    {
+        var n = oldPrioritiesAscending.Count;
+        var currentPriority = new int[n];
+        for (var i = 0; i < n; i++)
+        {
+            currentPriority[i] = oldPrioritiesAscending[i];
+        }
+        currentPriority[movedIndex] = newPriorityForMoved;
+
+        var order = Enumerable.Range(0, n).OrderBy(i => currentPriority[i]).ToArray();
+
+        var result = new int[n];
+        for (var rank = 0; rank < n; rank++)
+        {
+            result[order[rank]] = oldPrioritiesAscending[rank];
+        }
+        return result;
     }
 
     internal void TopPriority<T>(T job)
@@ -400,9 +668,9 @@ public class JobTracker(Manager manager) : IExposable
     internal void IncreasePriority<T>(T job)
         where T : ManagerJob
     {
-        ManagerJob jobB = Jobs.OfType<T>()
-            .OrderByDescending(mj => mj.Priority)
-            .First(mj => mj.Priority < job.Priority);
+        var prioritiesOfType = Jobs.OfType<T>().Select(mj => mj.Priority).ToArray();
+        var adjacentPriority = FindAdjacentPriority(prioritiesOfType, job.Priority, lower: true);
+        ManagerJob jobB = Jobs.OfType<T>().First(mj => mj.Priority == adjacentPriority);
         SwitchPriorities(job, jobB);
         CleanPriorities();
     }
@@ -410,10 +678,23 @@ public class JobTracker(Manager manager) : IExposable
     internal void DecreasePriority<T>(T job)
         where T : ManagerJob
     {
-        ManagerJob jobB = Jobs.OfType<T>()
-            .OrderBy(mj => mj.Priority)
-            .First(mj => mj.Priority > job.Priority);
+        var prioritiesOfType = Jobs.OfType<T>().Select(mj => mj.Priority).ToArray();
+        var adjacentPriority = FindAdjacentPriority(prioritiesOfType, job.Priority, lower: false);
+        ManagerJob jobB = Jobs.OfType<T>().First(mj => mj.Priority == adjacentPriority);
         SwitchPriorities(job, jobB);
         CleanPriorities();
     }
+
+    // Finds the priority value immediately adjacent to `currentPriority` within
+    // `prioritiesOfType` (the largest one below it, or the smallest one above it). Throws
+    // InvalidOperationException if there's no such value (i.e. currentPriority is already at
+    // the top/bottom of its type), matching the previous .First(...) behavior this replaced.
+    internal static int FindAdjacentPriority(
+        IReadOnlyList<int> prioritiesOfType,
+        int currentPriority,
+        bool lower
+    ) =>
+        lower
+            ? prioritiesOfType.Where(p => p < currentPriority).Max()
+            : prioritiesOfType.Where(p => p > currentPriority).Min();
 }

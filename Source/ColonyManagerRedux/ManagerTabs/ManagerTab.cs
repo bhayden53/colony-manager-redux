@@ -227,18 +227,16 @@ public abstract class ManagerTab(Manager manager)
     /// </summary>
     public virtual string Label => Def.label.CapitalizeFirst();
 
-    private ManagerJob? _selected;
-
     /// <summary>
     /// Gets or sets the currently selected manager job in this tab.
     /// </summary>
     public ManagerJob? Selected
     {
-        get => _selected;
+        get;
         set
         {
             PreSelect();
-            _selected = value;
+            field = value;
             PostSelect();
         }
     }
@@ -548,16 +546,35 @@ public abstract class ManagerTab(Manager manager)
             subLabel ??= GetSubLabel(job);
             if (!subLabel.Fits(labelWidth, out var _))
             {
-                subLabel = subLabel.Truncate(labelWidth);
+                subLabel = TruncateCached(subLabel, labelWidth);
             }
         }
         var mainLabel = GetMainLabel(job);
         if (!mainLabel.Fits(labelWidth, out var _))
         {
-            mainLabel = mainLabel.Truncate(labelWidth);
+            mainLabel = TruncateCached(mainLabel, labelWidth);
         }
         var label = mainLabel + (drawSubLabel ? "\n" + subLabel : "");
         return (label, Text.CalcSize(label));
+    }
+
+    // Truncate() trims one character at a time re-measuring text width on every step, which is
+    // very expensive for long, untruncated strings (e.g. job sub-labels listing hundreds of
+    // targets). Cache results per (text, width) pair so repeated draws of the same job/window
+    // size don't repeat that work every frame.
+    private readonly Dictionary<float, Dictionary<string, string>> _truncateCache = [];
+
+    private string TruncateCached(string text, float width)
+    {
+        if (!_truncateCache.TryGetValue(width, out var cache))
+        {
+            _truncateCache[width] = cache = [];
+        }
+        else if (cache.Count >= 200)
+        {
+            cache.Clear();
+        }
+        return text.Truncate(width, cache);
     }
 
     /// <summary>
@@ -572,10 +589,7 @@ public abstract class ManagerTab(Manager manager)
     /// </summary>
     /// <param name="job">The manager job for which to get the sublabel.</param>
     /// <returns>A string representing the sublabel for the job.</returns>
-    public virtual string GetSubLabel(ManagerJob job) =>
-        job.Targets.Any()
-            ? string.Join(", ", job.Targets)
-            : (string)"ColonyManagerRedux.Common.None".Translate();
+    public virtual string GetSubLabel(ManagerJob job) => job.TargetsLabel;
 
     /// <summary>
     /// Draws the overview details for the specified manager job in the given rectangle.
@@ -712,6 +726,43 @@ public abstract class ManagerTab(Manager manager)
         Rect rect,
         string labelKey,
         string? toolTipKey
+    ) =>
+        DrawShortcutToggleCore(
+            options,
+            selected,
+            setAllowed,
+            rect,
+            labelKey.Translate(),
+            toolTipKey != null ? toolTipKey.Translate() : string.Empty
+        );
+
+    /// <summary>
+    /// Like <see cref="DrawShortcutToggle{T}(List{T}, HashSet{T}, Action{T, bool}, Rect, string, string?)"/>,
+    /// but for groups that are derived at runtime instead of statically known ahead of time (e.g.
+    /// a recipe's ingredient categories), and so have no translation key of their own —
+    /// <paramref name="label"/> is used as-is instead of being resolved via <c>.Translate()</c>.
+    /// </summary>
+    /// <typeparam name="T">The type of the options.</typeparam>
+    /// <param name="options">The list of all available options in this group.</param>
+    /// <param name="selected">The set of currently selected options.</param>
+    /// <param name="setAllowed">The action called to set whether an option is allowed (selected).</param>
+    /// <param name="rect">The rectangle area in which to draw the toggle.</param>
+    /// <param name="label">The label to draw, already resolved to displayable text.</param>
+    protected static void DrawShortcutToggle<T>(
+        List<T> options,
+        HashSet<T> selected,
+        Action<T, bool> setAllowed,
+        Rect rect,
+        TaggedString label
+    ) => DrawShortcutToggleCore(options, selected, setAllowed, rect, label, string.Empty);
+
+    private static void DrawShortcutToggleCore<T>(
+        List<T> options,
+        HashSet<T> selected,
+        Action<T, bool> setAllowed,
+        Rect rect,
+        TaggedString label,
+        TipSignal tooltip
     )
     {
         if (options == null)
@@ -728,8 +779,8 @@ public abstract class ManagerTab(Manager manager)
 
         Utilities.DrawToggle(
             rect,
-            labelKey.Translate().Italic(),
-            toolTipKey != null ? toolTipKey.Translate() : string.Empty,
+            label.Italic(),
+            tooltip,
             allSelected,
             noneSelected,
             () => options.ForEach(p => setAllowed(p, true)),
@@ -738,6 +789,12 @@ public abstract class ManagerTab(Manager manager)
     }
 
     private readonly ScrollViewStatus _jobListScrollViewStatus = new();
+
+    // Row heights are variable (depend on each job's comps), so a row's height can only be
+    // measured by actually drawing it. Cache the last measured height per job so that, on
+    // later frames, off-screen rows can be culled without drawing them; rows we haven't
+    // measured yet are never culled, so their real height gets established on first draw.
+    private readonly Dictionary<int, float> _jobRowHeights = [];
 
     /// <summary>
     /// Draws the job list UI for the manager tab.
@@ -755,45 +812,61 @@ public abstract class ManagerTab(Manager manager)
 
         foreach (var job in ManagerJobs)
         {
-            var row = new Rect(0f, cur.y, scrollView.ViewRect.width, 0f);
-            DrawLocalListEntry(job, ref cur, scrollView.ViewRect.width, null);
+            var estimatedHeight = _jobRowHeights.TryGetValue(job.LoadID, out var cachedHeight)
+                ? cachedHeight
+                : float.MaxValue;
+            var row = new Rect(0f, cur.y, scrollView.ViewRect.width, estimatedHeight);
 
-            row.height = cur.y - row.y;
-
-            Widgets.DrawHighlightIfMouseover(row);
-            if (Selected == job)
+            if (!scrollView.CanCull(row.height, cur.y))
             {
-                Widgets.DrawHighlightSelected(row);
-            }
+                DrawLocalListEntry(job, ref cur, scrollView.ViewRect.width, null);
 
-            if (i++ % 2 == 1)
-            {
-                Widgets.DrawAltRect(row);
-            }
+                row.height = cur.y - row.y;
+                _jobRowHeights[job.LoadID] = row.height;
 
-            if (job.CausedException is Exception ex)
-            {
-                Widgets.DrawBox(row, 2, Resources.Error);
-
-                TooltipHandler.TipRegion(
-                    row,
-                    new TipSignal(
-                        "ColonyManagerRedux.Job.CausedException".Translate(job.CausedExceptionText)
-                    )
-                );
-            }
-
-            if (Widgets.ButtonInvisible(row))
-            {
-                if (Selected != job)
+                Widgets.DrawHighlightIfMouseover(row);
+                if (Selected == job)
                 {
-                    Selected = job;
+                    Widgets.DrawHighlightSelected(row);
                 }
-                else if (AllowJobDeselect)
+
+                if (i % 2 == 1)
                 {
-                    Selected = null;
+                    Widgets.DrawAltRect(row);
+                }
+
+                if (job.CausedException is Exception ex)
+                {
+                    Widgets.DrawBox(row, 2, Resources.Error);
+
+                    TooltipHandler.TipRegion(
+                        row,
+                        new TipSignal(
+                            "ColonyManagerRedux.Job.CausedException".Translate(
+                                job.CausedExceptionText
+                            )
+                        )
+                    );
+                }
+
+                if (Widgets.ButtonInvisible(row))
+                {
+                    if (Selected != job)
+                    {
+                        Selected = job;
+                    }
+                    else if (AllowJobDeselect)
+                    {
+                        Selected = null;
+                    }
                 }
             }
+            else
+            {
+                cur.y += estimatedHeight;
+            }
+
+            i++;
         }
 
         scrollView.Height = cur.y;
@@ -878,53 +951,36 @@ public abstract class ManagerTab(Manager manager)
             );
         });
 
-        if (!top)
-        {
-            DrawOrderTooltips(upRect, topRect);
-            if (Widgets.ButtonImage(topRect, Resources.ArrowTop))
-            {
-                TopPriority(jobTracker, job);
-                reOrdered = true;
-            }
-
-            if (Widgets.ButtonImage(upRect, Resources.ArrowUp))
-            {
-                IncreasePriority(jobTracker, job);
-                reOrdered = true;
-            }
-        }
-
-        if (!bottom)
-        {
-            DrawOrderTooltips(downRect, bottomRect, increase: false);
-            if (Widgets.ButtonImage(downRect, Resources.ArrowDown))
-            {
-                DecreasePriority(jobTracker, job);
-                reOrdered = true;
-            }
-
-            if (Widgets.ButtonImage(bottomRect, Resources.ArrowBottom))
-            {
-                BottomPriority(jobTracker, job);
-                reOrdered = true;
-            }
-        }
+        reOrdered |= Utilities.DrawReorderButton(
+            topRect,
+            Resources.ArrowTop,
+            "ColonyManagerRedux.Job.TopPriority".Translate(),
+            top,
+            () => TopPriority(jobTracker, job)
+        );
+        reOrdered |= Utilities.DrawReorderButton(
+            upRect,
+            Resources.ArrowUp,
+            "ColonyManagerRedux.Job.IncreasePriority".Translate(),
+            top,
+            () => IncreasePriority(jobTracker, job)
+        );
+        reOrdered |= Utilities.DrawReorderButton(
+            downRect,
+            Resources.ArrowDown,
+            "ColonyManagerRedux.Job.DecreasePriority".Translate(),
+            bottom,
+            () => DecreasePriority(jobTracker, job)
+        );
+        reOrdered |= Utilities.DrawReorderButton(
+            bottomRect,
+            Resources.ArrowBottom,
+            "ColonyManagerRedux.Job.BottomPriority".Translate(),
+            bottom,
+            () => BottomPriority(jobTracker, job)
+        );
 
         return reOrdered;
-    }
-
-    private static void DrawOrderTooltips(Rect step, Rect max, bool increase = true)
-    {
-        if (increase)
-        {
-            TooltipHandler.TipRegion(step, "ColonyManagerRedux.Job.IncreasePriority".Translate());
-            TooltipHandler.TipRegion(max, "ColonyManagerRedux.Job.TopPriority".Translate());
-        }
-        else
-        {
-            TooltipHandler.TipRegion(step, "ColonyManagerRedux.Job.DecreasePriority".Translate());
-            TooltipHandler.TipRegion(max, "ColonyManagerRedux.Job.BottomPriority".Translate());
-        }
     }
 
 #pragma warning disable CS1591 // Missing XML comment for publicly visible type or member

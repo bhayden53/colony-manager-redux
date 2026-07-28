@@ -31,12 +31,23 @@ internal sealed class Trigger_PawnKind : Trigger
     }
 
     public int[] Counts =>
-        [
-            .. Utilities_Livestock.AgeSexArray.Select(ageSex =>
-                (pawnKind?.GetTame(Job.Manager, ageSex, includeGuests: false).Count() ?? 0)
-                - Job.CullingStrategyAction.GetAlreadyCulledForAgeSex(ageSex)
-            ),
-        ];
+        ComputeRemainingCounts(
+            [
+                .. Utilities_Livestock.AgeSexArray.Select(ageSex =>
+                    pawnKind?.GetTame(Job.Manager, ageSex, includeGuests: false).Count() ?? 0
+                ),
+            ],
+            [
+                .. Utilities_Livestock.AgeSexArray.Select(
+                    Job.CullingStrategyAction.GetAlreadyCulledForAgeSex
+                ),
+            ]
+        );
+
+    internal static int[] ComputeRemainingCounts(
+        IReadOnlyList<int> tameCounts,
+        IReadOnlyList<int> alreadyCulled
+    ) => [.. tameCounts.Zip(alreadyCulled, (tame, culled) => tame - culled)];
 
     public int GetCountFor(AgeAndSex ageAndSex, bool cached = true) =>
         (pawnKind?.GetTame(Job.Manager, ageAndSex, cached, false).Count() ?? 0)
@@ -68,22 +79,28 @@ internal sealed class Trigger_PawnKind : Trigger
     {
         get
         {
-            if (pawnKind != null && !_cachedState.TryGetValue(out var state))
-            {
-                state =
-                    Utilities_Livestock.AgeSexArray.All(ageSex =>
-                        CountTargets[(int)ageSex] == pawnKind.GetTame(Job.Manager, ageSex).Count()
-                    ) && AllTrainingWantedSet();
-                _ = _cachedState.Update(state);
-            }
-            else
+            bool state;
+            if (pawnKind == null)
             {
                 state = true;
+            }
+            else if (!_cachedState.TryGetValue(out state))
+            {
+                var actualCounts = Utilities_Livestock.AgeSexArray.Select(ageSex =>
+                    pawnKind.GetTame(Job.Manager, ageSex).Count()
+                );
+                state = AllTargetsMet(CountTargets, [.. actualCounts]) && AllTrainingWantedSet();
+                _ = _cachedState.Update(state);
             }
 
             return state;
         }
     }
+
+    internal static bool AllTargetsMet(
+        IReadOnlyList<int> targets,
+        IReadOnlyList<int> actualCounts
+    ) => targets.Zip(actualCounts, (target, actual) => target == actual).All(matched => matched);
 
     public override string StatusTooltip => _cachedTooltip.Value;
 
@@ -238,8 +255,8 @@ internal sealed class Trigger_PawnKind : Trigger
     {
         // do a dry run of the training assignment (no assignments are set).
         // this is ridiculously expensive, and should never be called every tick.
-        Boxed<bool> actionTaken = new(false);
-        Job.DoTrainingJobs(actionTaken, assign: false).RunImmediatelyToCompletion();
-        return !actionTaken;
+        var data = new ManagerJob_Livestock.LivestockWorkData();
+        Job.PlanTrainingJobs(data).RunImmediatelyToCompletion();
+        return data.TrainingsToSet.Count == 0;
     }
 }

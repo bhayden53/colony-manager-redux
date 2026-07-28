@@ -81,7 +81,7 @@ public static class Utilities
                         ticks => new UpdateInterval(
                             ticks,
                             "ColonyManagerRedux.UpdateInterval.Custom".Translate(
-                                ticks.ToStringTicksToPeriodVerbose()
+                                ticks.ToStringTicksToPeriodVerboseFull()
                             )
                         )
                     )
@@ -201,15 +201,14 @@ public static class Utilities
                         continue;
                     }
 
-                    if (t.TryGetQuality(out var quality))
-                    {
-                        if (!filter.AllowedQualityLevels.Includes(quality))
-                        {
-                            continue;
-                        }
-                    }
-
-                    if (filter.AllowedHitPointsPercents.IncludesEpsilon(t.HitPoints))
+                    if (
+                        !ShouldCountThing(
+                            t.TryGetQuality(out var quality),
+                            quality,
+                            (float)t.HitPoints / t.MaxHitPoints,
+                            filter
+                        )
+                    )
                     {
                         continue;
                     }
@@ -224,6 +223,26 @@ public static class Utilities
             }
         }
     }
+
+    /// <summary>
+    /// Determines whether a thing with the given quality/hit-points state passes
+    /// <paramref name="filter"/>'s quality and hit-points-percent restrictions. Pure function
+    /// extracted from <see cref="CountProductsCoroutine"/> so this filtering logic (the subject of
+    /// a past regression where damaged items were counted backwards) is unit-testable without a
+    /// live <see cref="Thing"/>.
+    /// </summary>
+    /// <param name="hasQuality">Whether the thing has a quality category (per <c>Thing.TryGetQuality</c>).</param>
+    /// <param name="quality">The thing's quality category, if <paramref name="hasQuality"/> is true.</param>
+    /// <param name="hitPointsPercent">The thing's current hit points as a fraction of its max hit points.</param>
+    /// <param name="filter">The filter whose quality/hit-points restrictions to check against.</param>
+    internal static bool ShouldCountThing(
+        bool hasQuality,
+        QualityCategory quality,
+        float hitPointsPercent,
+        ThingFilter filter
+    ) =>
+        (!hasQuality || filter.AllowedQualityLevels.Includes(quality))
+        && filter.AllowedHitPointsPercents.IncludesEpsilon(hitPointsPercent);
 
     /// <summary>
     /// Draws a toggle UI element for reachability, allowing the user to enable or disable reachability checks.
@@ -615,6 +634,199 @@ public static class Utilities
         float margin = Margin
     ) => DrawToggle(rect, label, tooltip, checkOn, toggle, toggle, expensive, size, margin);
 
+    /// <summary>
+    /// Draws a culled, scrollable list of toggle rows for a set of defs, one row per item,
+    /// each with an optional info card button and optional extra per-row icons. Shared by
+    /// job tabs that let the user toggle a set of allowed defs (trees, plants, minerals,
+    /// buildings, animals, etc.) on or off.
+    /// </summary>
+    /// <param name="pos">The position at which to start drawing the list.</param>
+    /// <param name="width">The width of the list.</param>
+    /// <param name="items">The defs to draw a toggle row for, in order.</param>
+    /// <param name="isAllowed">Returns whether the given item is currently allowed.</param>
+    /// <param name="setAllowed">Sets whether the given item is allowed.</param>
+    /// <param name="label">Returns the row label for the given item.</param>
+    /// <param name="tooltip">Returns the row tooltip for the given item.</param>
+    /// <param name="drawInfoCardButton">
+    /// Draws an info card button for the given item at the given rect, if info card buttons
+    /// are enabled in settings. If <see langword="null"/>, no info card button is drawn.
+    /// </param>
+    /// <param name="drawExtraIcons">
+    /// Draws any extra per-row icons (e.g. warning/status overlays) for the given item at the
+    /// given toggle rect, given its current allowed state.
+    /// </param>
+    /// <returns>The total height of the drawn list.</returns>
+    public static float DrawToggleDefList<T>(
+        Vector2 pos,
+        float width,
+        IEnumerable<T> items,
+        Func<T, bool> isAllowed,
+        Action<T, bool> setAllowed,
+        Func<T, string> label,
+        Func<T, TipSignal> tooltip,
+        Action<Rect, T>? drawInfoCardButton = null,
+        Action<Rect, T, bool>? drawExtraIcons = null
+    )
+    {
+        if (items == null)
+        {
+            throw new ArgumentNullException(nameof(items));
+        }
+        if (isAllowed == null)
+        {
+            throw new ArgumentNullException(nameof(isAllowed));
+        }
+        if (label == null)
+        {
+            throw new ArgumentNullException(nameof(label));
+        }
+        if (tooltip == null)
+        {
+            throw new ArgumentNullException(nameof(tooltip));
+        }
+
+        var start = pos;
+
+        var rowRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
+        foreach (var item in items)
+        {
+            if (Widgets_Section.CanCull(rowRect.y, rowRect.height))
+            {
+                rowRect.y += ListEntryHeight;
+                continue;
+            }
+
+            var toggleRect = rowRect;
+
+            if (
+                drawInfoCardButton != null
+                && ColonyManagerReduxMod.Settings.ShowInfoCardButtonsWherePossible
+            )
+            {
+                var infoRect = new Rect(
+                    rowRect.xMin,
+                    rowRect.yMin + ((ListEntryHeight - SmallIconSize) / 2) - 2,
+                    SmallIconSize,
+                    SmallIconSize
+                );
+                drawInfoCardButton(infoRect, item);
+
+                toggleRect.xMin += SmallIconSize;
+            }
+
+            var allowed = isAllowed(item);
+
+            // Drawn (and hit-tested) before the toggle itself: DrawToggle's own ButtonInvisible
+            // covers the full toggleRect, not just its checkbox icon, so an extra icon drawn
+            // afterwards would visually sit on top but never actually receive clicks - the
+            // toggle's invisible button already consumes the event first. Consuming the click
+            // here first (only when actually over the extra icon's own, smaller rect) lets it
+            // take priority without changing the toggle's clickable area for every other pixel
+            // of the row.
+            drawExtraIcons?.Invoke(toggleRect, item, allowed);
+
+            DrawToggle(
+                toggleRect,
+                label(item),
+                tooltip(item),
+                allowed,
+                () => setAllowed(item, !isAllowed(item))
+            );
+
+            rowRect.y += ListEntryHeight;
+        }
+
+        return rowRect.yMin - start.y;
+    }
+
+    /// <summary>
+    /// Builds a grid of <see cref="Rect"/>s laid out from <paramref name="pos"/>, with column
+    /// widths and row heights taken from <paramref name="widths"/> and <paramref name="heights"/>
+    /// respectively. Used to lay out small fixed-size tables (e.g. a gender/age-class grid of
+    /// selectors or count fields) without repeating the same running-sum rect math at each call
+    /// site.
+    /// </summary>
+    /// <param name="pos">The top-left position to start the grid at.</param>
+    /// <param name="widths">The width of each column, in order.</param>
+    /// <param name="heights">The height of each row, in order.</param>
+    /// <param name="columnMargin">Subtracted from each column's width, to leave a gap between columns.</param>
+    /// <returns>
+    /// A <c>[row, column]</c>-indexed array of rects, <c>heights.Length</c> rows by
+    /// <c>widths.Length</c> columns.
+    /// </returns>
+#pragma warning disable CA1814 // Prefer jagged arrays over multidimensional
+    public static Rect[,] BuildGridRects(
+        Vector2 pos,
+        float[] widths,
+        float[] heights,
+        float columnMargin = 0f
+    )
+    {
+        if (widths == null)
+        {
+            throw new ArgumentNullException(nameof(widths));
+        }
+        if (heights == null)
+        {
+            throw new ArgumentNullException(nameof(heights));
+        }
+
+        var rects = new Rect[heights.Length, widths.Length];
+        var y = pos.y;
+        for (var row = 0; row < heights.Length; row++)
+        {
+            var x = pos.x;
+            for (var col = 0; col < widths.Length; col++)
+            {
+                rects[row, col] = new Rect(x, y, widths[col] - columnMargin, heights[row]);
+                x += widths[col];
+            }
+            y += heights[row];
+        }
+        return rects;
+    }
+#pragma warning restore CA1814 // Prefer jagged arrays over multidimensional
+
+    /// <summary>
+    /// Draws a single boundary-gated reordering button (move up/down/top/bottom, etc.):
+    /// nothing is drawn and <paramref name="onClick"/> is not invoked when
+    /// <paramref name="atBoundary"/> is <see langword="true"/> (e.g. the item is already at the
+    /// top of the list, so there's nothing to move it up to).
+    /// </summary>
+    /// <param name="rect">The rectangle in which to draw the button.</param>
+    /// <param name="icon">The icon to draw on the button.</param>
+    /// <param name="tooltip">The tooltip to display when hovering over the button.</param>
+    /// <param name="atBoundary">Whether the item this button reorders is already at the
+    /// boundary this button would move it towards.</param>
+    /// <param name="onClick">Invoked when the button is clicked.</param>
+    /// <returns><see langword="true"/> if the button was drawn and clicked.</returns>
+    public static bool DrawReorderButton(
+        Rect rect,
+        Texture2D icon,
+        TipSignal tooltip,
+        bool atBoundary,
+        Action onClick
+    )
+    {
+        if (onClick == null)
+        {
+            throw new ArgumentNullException(nameof(onClick));
+        }
+        if (atBoundary)
+        {
+            return false;
+        }
+
+        TooltipHandler.TipRegion(rect, tooltip);
+        if (!Widgets.ButtonImage(rect, icon))
+        {
+            return false;
+        }
+
+        onClick();
+        return true;
+    }
+
     private static readonly List<IntVec3> _tmpHomeCells = [];
 
     /// <summary>
@@ -647,14 +859,7 @@ public static class Utilities
         using var _ = new DoOnDispose(_tmpHomeCells.Clear);
         if (_tmpHomeCells.Count > 0)
         {
-            for (var i = 0; i < _tmpHomeCells.Count; i++)
-            {
-                position += _tmpHomeCells[i];
-            }
-
-            position.x /= _tmpHomeCells.Count;
-            position.y /= _tmpHomeCells.Count;
-            position.z /= _tmpHomeCells.Count;
+            position = AverageCell(_tmpHomeCells);
             var standableCell = position;
 
             // find the closest traversable cell to the center
@@ -671,6 +876,25 @@ public static class Utilities
             return map.mapPawns.SpawnedPawnsInFaction(Faction.OfPlayer)?.RandomElement().Position
                 ?? map.Center;
         }
+    }
+
+    /// <summary>
+    /// Averages a set of cells by summing their coordinates and truncating-dividing by the
+    /// count. Kept separate from <see cref="GetBaseCenter"/> so this arithmetic is
+    /// unit-testable without a live <see cref="Map"/>.
+    /// </summary>
+    internal static IntVec3 AverageCell(IReadOnlyList<IntVec3> cells)
+    {
+        var position = IntVec3.Zero;
+        for (var i = 0; i < cells.Count; i++)
+        {
+            position += cells[i];
+        }
+
+        position.x /= cells.Count;
+        position.y /= cells.Count;
+        position.z /= cells.Count;
+        return position;
     }
 
     /// <summary>
@@ -795,7 +1019,8 @@ public static class Utilities
                         var target = int.Parse(values[1], CultureInfo.InvariantCulture);
                         return (count, target);
                     })
-                    .ToArray() ?? []
+                    .ToArray()
+                    ?? []
             );
         }
     }
@@ -845,6 +1070,24 @@ public static class Utilities
             }
         }
     }
+
+    /// <summary>
+    /// Determines whether a position is within a job's area-of-operation restriction, optionally inverted.
+    /// </summary>
+    /// <param name="hasArea">Whether an area restriction is set at all.</param>
+    /// <param name="areaContainsPosition">Whether the restricted area contains the position in question.</param>
+    /// <param name="invert">When true, the restriction is inverted: the position must be outside the area instead of inside it.</param>
+    internal static bool IsInAllowedArea(bool hasArea, bool areaContainsPosition, bool invert) =>
+        !hasArea || (areaContainsPosition != invert);
+
+    /// <summary>
+    /// Determines whether a position is within a job's area-of-operation restriction, optionally inverted.
+    /// </summary>
+    /// <param name="area">The area restriction, or <see langword="null"/> if unrestricted.</param>
+    /// <param name="position">The position to check.</param>
+    /// <param name="invert">When true, the restriction is inverted: the position must be outside the area instead of inside it.</param>
+    public static bool IsInAllowedArea(Area? area, IntVec3 position, bool invert) =>
+        IsInAllowedArea(area != null, area?.ActiveCells.Contains(position) ?? false, invert);
 
     /// <summary>
     /// Serializes and deserializes an <see cref="Area"/> reference by its label using the provided <see cref="AreaManager"/>.

@@ -8,8 +8,27 @@ namespace ColonyManagerRedux.Managers;
 
 [HotSwappable]
 [CoroutineSettingsType]
-internal sealed class ManagerJob_Power : ManagerJob
+internal sealed class ManagerJob_Power
+    : ManagerJob<ManagerSettings_Power, ManagerJob_Power.PowerWorkData>
 {
+    // What GatherJobDataCoroutine decided about this run. RefreshLists is the only outcome that
+    // leads to any work being reported as done; the other two mirror the old TryDoJobCoroutine's
+    // early yield breaks (no powered station online / historical data recording disabled).
+    internal enum PowerJobOutcome
+    {
+        NoPoweredStationOnline,
+        HistoricalDataRecordingDisabled,
+        RefreshLists,
+    }
+
+    /// <summary>
+    /// Carries the decision made by <see cref="GatherJobDataCoroutine"/> (which doesn't touch
+    /// the game) to <see cref="ExecuteJobDataCoroutine"/> (which only needs to report that work
+    /// was done - refreshing the trader/battery bookkeeping lists doesn't mutate the game, so
+    /// it's done entirely during gather).
+    /// </summary>
+    internal sealed class PowerWorkData;
+
     [HotSwappable]
     [CoroutineSettingsType]
     public sealed class HistoryWorker : HistoryWorker<ManagerJob_Power>
@@ -75,10 +94,10 @@ internal sealed class ManagerJob_Power : ManagerJob
         {
             max.Value =
                 chapterDef == ManagerJobHistoryChapterDefOf.CM_HistoryBatteries
-                    ? (int)
-                        managerJob._batteries.Sum(list =>
-                            list.Sum(battery => battery.Props.storedEnergyMax)
-                        )
+                    ? (int)SumNested(
+                        managerJob._batteries,
+                        battery => battery.Props.storedEnergyMax
+                    )
                     : 0;
             yield break;
         }
@@ -111,25 +130,9 @@ internal sealed class ManagerJob_Power : ManagerJob
         }
     }
 
-    private static List<ThingDef>? _batteryDefs;
-    public static List<ThingDef> BatteryDefs
-    {
-        get
-        {
-            _batteryDefs ??= [.. GetBatteryDefs()];
-            return _batteryDefs;
-        }
-    }
+    public static List<ThingDef> BatteryDefs => field ??= [.. GetBatteryDefs()];
 
-    private static List<ThingDef>? _traderDefs;
-    public static List<ThingDef> TraderDefs
-    {
-        get
-        {
-            _traderDefs ??= [.. GetTraderDefs()];
-            return _traderDefs;
-        }
-    }
+    public static List<ThingDef> TraderDefs => field ??= [.. GetTraderDefs()];
 
     private List<Building> _batteryBuildings = [];
     private List<Building> _traderBuildings = [];
@@ -143,14 +146,43 @@ internal sealed class ManagerJob_Power : ManagerJob
         {
             if (!cachedTradeCounts.TryGetValue(out var trade))
             {
-                var producerCount = _traders.Sum(list => list.Count(i => i.PowerOutput > 0));
-                var consumerCount = _traders.Sum(list => list.Count(i => i.PowerOutput < 0));
+                var (producerCount, consumerCount) = CountByOutputSign(
+                    _traders,
+                    i => i.PowerOutput
+                );
                 trade = [producerCount, consumerCount];
                 _ = cachedTradeCounts.Update(trade);
             }
             return trade;
         }
     }
+
+    /// <summary>
+    /// Counts how many items across <paramref name="groups"/> have a positive
+    /// (<paramref name="outputSelector"/> &gt; 0, "producer") or negative ("consumer") output.
+    /// Items with exactly zero output are counted as neither.
+    /// </summary>
+    internal static (int producers, int consumers) CountByOutputSign<T>(
+        IEnumerable<IEnumerable<T>> groups,
+        Func<T, float> outputSelector
+    )
+    {
+        var flattened = groups.SelectMany(g => g).ToList();
+        var producers = flattened.Count(i => outputSelector(i) > 0);
+        var consumers = flattened.Count(i => outputSelector(i) < 0);
+        return (producers, consumers);
+    }
+
+    /// <summary>
+    /// Sums <paramref name="selector"/> across every item in every group of
+    /// <paramref name="groups"/>, e.g. the battery-storage-max history chapter's sum across all
+    /// battery-type groups' individual batteries.
+    /// </summary>
+    internal static float SumNested<T>(
+        IEnumerable<IEnumerable<T>> groups,
+        Func<T, float> selector
+    ) => groups.Sum(group => group.Sum(selector));
+
     internal int ProducerCount => CachedTradeCounts[0];
     internal int ConsumerCount => CachedTradeCounts[1];
 
@@ -230,15 +262,36 @@ internal sealed class ManagerJob_Power : ManagerJob
         // The power job is never removed/cleaned up
         throw new NotImplementedException();
 
+    /// <summary>
+    /// Decides what a run of the job should do based on whether any powered manager station is
+    /// online and whether historical data recording is enabled, mirroring the early yield-break
+    /// branches the old single-phase <c>TryDoJobCoroutine</c> used to have.
+    /// </summary>
+    internal static PowerJobOutcome DeterminePowerJobOutcome(
+        bool anyPoweredStationOnline,
+        bool recordHistoricalData
+    ) =>
+        !anyPoweredStationOnline ? PowerJobOutcome.NoPoweredStationOnline
+        : !recordHistoricalData ? PowerJobOutcome.HistoricalDataRecordingDisabled
+        : PowerJobOutcome.RefreshLists;
+
     [CoroutineSettingsMethod(HasOperationsPerTickSetting = false)]
-    public override Coroutine TryDoJobCoroutine(ManagerLog jobLog, Boxed<bool> workDone)
+    protected override Coroutine GatherJobDataCoroutine(
+        ManagerLog jobLog,
+        AnyBoxed<PowerWorkData?> data
+    )
     {
-        if (!AnyPoweredStationOnline)
+        var outcome = DeterminePowerJobOutcome(
+            AnyPoweredStationOnline,
+            ColonyManagerReduxMod.Settings.RecordHistoricalData
+        );
+
+        if (outcome == PowerJobOutcome.NoPoweredStationOnline)
         {
             yield break;
         }
 
-        if (!ColonyManagerReduxMod.Settings.RecordHistoricalData)
+        if (outcome == PowerJobOutcome.HistoricalDataRecordingDisabled)
         {
             if (JobState != ManagerJobState.Completed)
             {
@@ -246,19 +299,35 @@ internal sealed class ManagerJob_Power : ManagerJob
             }
             yield break;
         }
-        else
-        {
-            JobState = ManagerJobState.Active;
-        }
+
+        JobState = ManagerJobState.Active;
 
         var ticksBetweenOperations =
-            ColonyManagerReduxMod.Settings.GetTicksBetweenOperationsForCoroutine(TryDoJobCoroutine);
+            ColonyManagerReduxMod.Settings.GetTicksBetweenOperationsForCoroutine(
+                (Func<ManagerLog, AnyBoxed<PowerWorkData?>, Coroutine>)GatherJobDataCoroutine
+            );
 
+        // Refreshing these lists only updates the job's own bookkeeping fields (_traderBuildings,
+        // _batteryBuildings, _traders, _batteries) from a read-only query of the map's buildings;
+        // it doesn't change anything in the game itself, so it's safe to do while gathering.
         yield return RefreshBuildingLists(jobLog).ResumeWhenOtherCoroutineIsCompleted();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
         yield return RefreshCompLists(jobLog).ResumeWhenOtherCoroutineIsCompleted();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
+
+        data.Value = new PowerWorkData();
+    }
+
+    [CoroutineSettingsMethod(HasOperationsPerTickSetting = false)]
+    protected override Coroutine ExecuteJobDataCoroutine(
+        ManagerLog jobLog,
+        PowerWorkData data,
+        Boxed<bool> workDone
+    )
+    {
+        // All the actual work happened during gather; there's nothing left to apply.
         workDone.Value = true;
+        yield break;
     }
 
     private static IEnumerable<ThingDef> GetTraderDefs() =>
@@ -336,6 +405,8 @@ internal sealed class ManagerJob_Power : ManagerJob
     private bool _isRefreshingCompLists;
     private readonly List<(IEnumerable<CompPowerTrader> traders, int i)> _refreshCompListTraders =
     [];
+    private readonly List<Building> _refreshCompListBatteryBuildings = [];
+    private readonly List<Building> _refreshCompListTraderBuildings = [];
 
     [CoroutineSettingsMethod]
     private Coroutine RefreshCompLists(ManagerLog? jobLog = null)
@@ -355,6 +426,8 @@ internal sealed class ManagerJob_Power : ManagerJob
         _isRefreshingCompLists = true;
         using var _ = new DoOnDispose(() => _isRefreshingCompLists = false);
         using var _2 = new DoOnDispose(_refreshCompListTraders.Clear);
+        using var _3 = new DoOnDispose(_refreshCompListBatteryBuildings.Clear);
+        using var _4 = new DoOnDispose(_refreshCompListTraderBuildings.Clear);
 
         foreach (var traders in _traders)
         {
@@ -368,17 +441,17 @@ internal sealed class ManagerJob_Power : ManagerJob
         // get list of power trader comps per def for consumers and producers.
         var compCounter = -1;
 
-        if (TraderDefs.Count < _traders.Count)
-        {
-            _traders.RemoveRange(TraderDefs.Count - 1, _traders.Count - TraderDefs.Count);
-        }
+        TrimListTo(_traders, TraderDefs.Count);
+
+        _refreshCompListTraderBuildings.Clear();
+        _refreshCompListTraderBuildings.AddRange(_traderBuildings);
 
         _refreshCompListTraders.Clear();
         _refreshCompListTraders.AddRange(
             TraderDefs.Select(
                 (def, i) =>
                     (
-                        _traderBuildings
+                        _refreshCompListTraderBuildings
                             .Where(b => b.def == def)
                             .Select(b => b.GetComp<CompPowerTrader>()),
                         i
@@ -401,15 +474,16 @@ internal sealed class ManagerJob_Power : ManagerJob
             }
         }
 
-        if (BatteryDefs.Count < _batteries.Count)
-        {
-            _batteries.RemoveRange(BatteryDefs.Count - 1, _batteries.Count - BatteryDefs.Count);
-        }
+        TrimListTo(_batteries, BatteryDefs.Count);
+
+        _refreshCompListBatteryBuildings.Clear();
+        _refreshCompListBatteryBuildings.AddRange(_batteryBuildings);
+
         foreach (
             var (batteries, i) in BatteryDefs.Select(
                 (def, i) =>
                     (
-                        _batteryBuildings
+                        _refreshCompListBatteryBuildings
                             .Where(b => b.def == def)
                             .Select(b => b.GetComp<CompPowerBattery>()),
                         i
@@ -489,38 +563,57 @@ internal sealed class ManagerJob_Power : ManagerJob
     {
         base.PostImport();
 
-        ManagerJob_Power remainingJob;
-        if (Manager.JobTracker.JobsOfType<ManagerJob_Power>().Count() > 1)
+        var otherJobs = Manager
+            .JobTracker.JobsOfType<ManagerJob_Power>()
+            .Where(j => j != this)
+            .ToList();
+        var remainingJob = PickSurvivor(this, otherJobs, j => j.AnyPoweredStationOnline);
+
+        if (remainingJob != this)
         {
-            var otherJob = Manager
-                .JobTracker.JobsOfType<ManagerJob_Power>()
-                .SingleOrDefault(j => j != this);
-            if (otherJob.AnyPoweredStationOnline)
-            {
-                // We got imported to a map that already has a valid power job, so we need to delete our job.
-                ColonyManagerReduxMod.Instance.LogDebug(
-                    $"ManagerJob_Power.PostImport: Deleting {this} because another power job is already present."
-                );
-                Manager.JobTracker.Delete(this, false);
-                remainingJob = otherJob;
-            }
-            else
-            {
-                // We got imported to a map that has a power job, but it has no powered stations online, so we replace that job with our job.
-                ColonyManagerReduxMod.Instance.LogDebug(
-                    $"ManagerJob_Power.PostImport: Replacing {otherJob} with {this} because it has no powered stations online."
-                );
-                Manager.JobTracker.Delete(otherJob, false);
-                remainingJob = this;
-            }
+            // We got imported to a map that already has a valid power job, so we need to delete our job
+            // (and any other duplicates that may have accumulated).
+            ColonyManagerReduxMod.Instance.LogDebug(
+                $"ManagerJob_Power.PostImport: Deleting {this} because another power job is already present."
+            );
+            Manager.JobTracker.Delete(this, false);
         }
-        else
+        foreach (var extraJob in otherJobs.Where(j => j != remainingJob))
         {
-            remainingJob = this;
+            if (remainingJob == this)
+            {
+                // We got imported to a map that has power job(s), but none have powered stations online,
+                // so we replace them all with our job.
+                ColonyManagerReduxMod.Instance.LogDebug(
+                    $"ManagerJob_Power.PostImport: Replacing {extraJob} with {this} because it has no powered stations online."
+                );
+            }
+            Manager.JobTracker.Delete(extraJob, false);
         }
 
         _cachedAnyPoweredStationOnline.Invalidate();
         RefreshBuildingLists().RunImmediatelyToCompletion();
         RefreshCompLists().RunImmediatelyToCompletion();
+    }
+
+    /// <summary>
+    /// Picks which of <paramref name="current"/> or <paramref name="others"/> should survive a
+    /// post-import deduplication: the first online job among <paramref name="others"/>, or
+    /// <paramref name="current"/> if none of them are online.
+    /// </summary>
+    internal static T PickSurvivor<T>(T current, IReadOnlyList<T> others, Func<T, bool> isOnline)
+        where T : class => others.FirstOrDefault(isOnline) ?? current;
+
+    /// <summary>
+    /// Removes trailing entries from <paramref name="list"/> so its length matches
+    /// <paramref name="newCount"/>. No-op if <paramref name="list"/> is already that length or
+    /// shorter.
+    /// </summary>
+    internal static void TrimListTo<T>(List<T> list, int newCount)
+    {
+        if (newCount < list.Count)
+        {
+            list.RemoveRange(newCount, list.Count - newCount);
+        }
     }
 }

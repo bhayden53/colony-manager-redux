@@ -236,6 +236,14 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         );
         DrawSection(
             LivestockOptions,
+            "CullingExceptions",
+            ref position,
+            width,
+            DrawCullingExceptionsSection,
+            "ColonyManagerRedux.Livestock.CullingExceptionsHeader".Translate()
+        );
+        DrawSection(
+            LivestockOptions,
             "Training",
             ref position,
             width,
@@ -317,20 +325,11 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
     }
 
     private Tab? _currentTab;
-    private List<TabRecord>? _tabList;
-    private List<TabRecord> TabList
-    {
-        get
-        {
-            _tabList ??=
-            [
-                new TabRecord(new AvailableTab(this), () => ref _currentTab!),
-                new TabRecord(new CurrentTab(base.DoJobList), () => ref _currentTab!),
-            ];
-
-            return _tabList;
-        }
-    }
+    private List<TabRecord> TabList =>
+        field ??= [
+            new TabRecord(new AvailableTab(this), () => ref _currentTab!),
+            new TabRecord(new CurrentTab(base.DoJobList), () => ref _currentTab!),
+        ];
 
     protected override void DoJobList(Rect rect)
     {
@@ -397,43 +396,27 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         if (job.RestrictToArea)
         {
             // area selectors table
-            // set up a 3x3 table of rects
-            var cols = 3;
             var fifth = width / 5;
             float[] widths = [fifth, fifth * 2, fifth * 2];
             float[] heights = [ListEntryHeight * 2 / 3, ListEntryHeight, ListEntryHeight];
 
-#pragma warning disable CA1814 // Prefer jagged arrays over multidimensional
-            var areaRects = new Rect[cols, cols];
-#pragma warning restore CA1814 // Prefer jagged arrays over multidimensional
-            for (var x = 0; x < cols; x++)
-            {
-                for (var y = 0; y < cols; y++)
-                {
-                    areaRects[x, y] = new Rect(
-                        widths.Take(x).Sum(),
-                        pos.y + heights.Take(y).Sum(),
-                        widths[x] - Margin,
-                        heights[y]
-                    );
-                }
-            }
+            var areaRects = BuildGridRects(pos, widths, heights, Margin);
 
             // headers
             IlyvionWidgets.Label(
-                areaRects[1, 0],
+                areaRects[0, 1],
                 Gender.Female.ToString(),
                 TextAnchor.LowerCenter,
                 GameFont.Tiny
             );
             IlyvionWidgets.Label(
-                areaRects[2, 0],
+                areaRects[0, 2],
                 Gender.Male.ToString(),
                 TextAnchor.LowerCenter,
                 GameFont.Tiny
             );
             IlyvionWidgets.Label(
-                areaRects[0, 1],
+                areaRects[1, 0],
                 "ColonyManagerRedux.Livestock.Adult".Translate(),
                 TextAnchor.MiddleRight,
                 GameFont.Tiny
@@ -448,7 +431,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
                 0
             );
             job.RestrictArea[1] = AreaAllowedGUI.DoAllowedAreaSelectors(
-                ref areaRects[2, 1],
+                ref areaRects[1, 2],
                 job.RestrictArea[1],
                 2,
                 Manager,
@@ -456,19 +439,19 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             );
 
             // update the juvenile rects
-            areaRects[0, 2].y = areaRects[1, 1].yMax + Margin;
-            areaRects[1, 2].y = areaRects[1, 1].yMax + Margin;
+            areaRects[2, 0].y = areaRects[1, 1].yMax + Margin;
+            areaRects[2, 1].y = areaRects[1, 1].yMax + Margin;
             areaRects[2, 2].y = areaRects[1, 1].yMax + Margin;
 
             IlyvionWidgets.Label(
-                areaRects[0, 2],
+                areaRects[2, 0],
                 "ColonyManagerRedux.Livestock.Juvenile".Translate(),
                 TextAnchor.MiddleRight,
                 GameFont.Tiny
             );
 
             job.RestrictArea[2] = AreaAllowedGUI.DoAllowedAreaSelectors(
-                ref areaRects[1, 2],
+                ref areaRects[2, 1],
                 job.RestrictArea[2],
                 2,
                 Manager,
@@ -485,15 +468,15 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             IlyvionDebugViewSettings.DrawIfUIHelpers(() =>
             {
                 Widgets.DrawRectFast(areaRects[0, 0], ColorLibrary.Red.ToTransparent(.5f));
-                Widgets.DrawRectFast(areaRects[0, 1], ColorLibrary.Green.ToTransparent(.5f));
-                Widgets.DrawRectFast(areaRects[0, 2], ColorLibrary.Blue.ToTransparent(.5f));
+                Widgets.DrawRectFast(areaRects[1, 0], ColorLibrary.Green.ToTransparent(.5f));
+                Widgets.DrawRectFast(areaRects[2, 0], ColorLibrary.Blue.ToTransparent(.5f));
 
-                Widgets.DrawRectFast(areaRects[1, 0], ColorLibrary.Cyan.ToTransparent(.5f));
+                Widgets.DrawRectFast(areaRects[0, 1], ColorLibrary.Cyan.ToTransparent(.5f));
                 Widgets.DrawRectFast(areaRects[1, 1], ColorLibrary.Yellow.ToTransparent(.5f));
-                Widgets.DrawRectFast(areaRects[1, 2], ColorLibrary.Magenta.ToTransparent(.5f));
+                Widgets.DrawRectFast(areaRects[2, 1], ColorLibrary.Magenta.ToTransparent(.5f));
 
-                Widgets.DrawRectFast(areaRects[2, 0], ColorLibrary.Orange.ToTransparent(.5f));
-                Widgets.DrawRectFast(areaRects[2, 1], ColorLibrary.Purple.ToTransparent(.5f));
+                Widgets.DrawRectFast(areaRects[0, 2], ColorLibrary.Orange.ToTransparent(.5f));
+                Widgets.DrawRectFast(areaRects[1, 2], ColorLibrary.Purple.ToTransparent(.5f));
                 Widgets.DrawRectFast(areaRects[2, 2], ColorLibrary.Pink.ToTransparent(.5f));
             });
 
@@ -673,6 +656,11 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
 
             // set up rect
             var row = new Rect(0f, LargeListEntryHeight * i, viewRect.width, LargeListEntryHeight);
+
+            if (row.yMax < _scrollPosition.y || row.y > _scrollPosition.y + rect.height)
+            {
+                continue;
+            }
 
             // highlights
             Widgets.DrawHighlightIfMouseover(row);
@@ -949,9 +937,16 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         }
         pos.y += ListEntryHeight * ((cullingStrategies.Length / EntriesPerRow) + 1);
 
+        return pos.y - start.y;
+    }
+
+    private float DrawCullingExceptionsSection(ManagerJob_Livestock job, Vector2 pos, float width)
+    {
+        var start = pos;
+
         if (job.CullExcess)
         {
-            cellWidth = (width - (Margin * 2)) / 3f;
+            var cellWidth = (width - (Margin * 2)) / 3f;
             var cullingOptionRect = new Rect(pos.x, pos.y, cellWidth, ListEntryHeight);
 
             DrawToggle(
@@ -984,6 +979,18 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             );
 
             pos.y += ListEntryHeight;
+            cullingOptionRect = new Rect(pos.x, pos.y, cellWidth, ListEntryHeight);
+
+            DrawToggle(
+                cullingOptionRect,
+                "ColonyManagerRedux.Livestock.AvoidCullingNamed".Translate(),
+                "ColonyManagerRedux.Livestock.AvoidCullingNamed.Tip".Translate(),
+                ref job.AvoidCullingNamed,
+                font: GameFont.Tiny,
+                wrap: false
+            );
+
+            pos.y += ListEntryHeight;
 
             DrawToggle(
                 ref pos,
@@ -1007,7 +1014,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
                 pos.y += ListEntryHeight;
 
                 var sliderRect = new Rect(pos.x, pos.y, width, SliderHeight);
-                job.AvoidCullingMilkableThreshold = GUI.HorizontalSlider(
+                job.AvoidCullingMilkableThreshold = Widgets.HorizontalSlider(
                     sliderRect,
                     job.AvoidCullingMilkableThreshold,
                     0,
@@ -1038,7 +1045,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
                 pos.y += ListEntryHeight;
 
                 var sliderRect = new Rect(pos.x, pos.y, width, SliderHeight);
-                job.AvoidCullingShearableThreshold = GUI.HorizontalSlider(
+                job.AvoidCullingShearableThreshold = Widgets.HorizontalSlider(
                     sliderRect,
                     job.AvoidCullingShearableThreshold,
                     0,
@@ -1338,6 +1345,13 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         if (job.TryTameMore)
         {
             AreaAllowedGUI.DoAllowedAreaSelectors(ref pos, width, ref job.TameArea, 5, Manager);
+            DrawToggle(
+                ref pos,
+                width,
+                "ColonyManagerRedux.InvertArea".Translate(),
+                "ColonyManagerRedux.InvertArea.Tip".Translate(),
+                ref job.InvertTameArea
+            );
 
             DrawToggle(
                 ref pos,
@@ -1363,29 +1377,11 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
     private float DrawTargetCountsSection(ManagerJob_Livestock job, Vector2 pos, float width)
     {
         // counts table
-        var cols = 3;
-        var rows = 3;
         var fifth = width / 5;
         float[] widths = [fifth, fifth * 2, fifth * 2];
         float[] heights = [ListEntryHeight * 2 / 3, ListEntryHeight, ListEntryHeight];
 
-        // set up a 3x3 table of rects
-#pragma warning disable CA1814
-        var countRects = new Rect[rows, cols];
-#pragma warning restore CA1814
-        for (var x = 0; x < cols; x++)
-        {
-            for (var y = 0; y < rows; y++)
-            {
-                // kindof overkill for a 3x3 table, but ok.
-                countRects[y, x] = new Rect(
-                    pos.x + widths.Take(x).Sum(),
-                    pos.y + heights.Take(y).Sum(),
-                    widths[x],
-                    heights[y]
-                );
-            }
-        }
+        var countRects = BuildGridRects(pos, widths, heights);
 
         // headers
         IlyvionWidgets.Label(

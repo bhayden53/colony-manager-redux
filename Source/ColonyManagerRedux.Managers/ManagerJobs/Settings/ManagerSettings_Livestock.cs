@@ -28,6 +28,7 @@ internal sealed class PawnKindSettings : IExposable
     public float DefaultAvoidCullingMilkableThreshold = 0.7f;
     public bool DefaultAvoidCullingShearable;
     public float DefaultAvoidCullingShearableThreshold = 0.7f;
+    public bool DefaultAvoidCullingNamed;
 
     public bool DefaultUnassignTraining;
     public bool DefaultTrainYoung;
@@ -63,6 +64,7 @@ internal sealed class PawnKindSettings : IExposable
         DefaultAvoidCullingMilkableThreshold = copyFrom.DefaultAvoidCullingMilkableThreshold;
         DefaultAvoidCullingShearable = copyFrom.DefaultAvoidCullingShearable;
         DefaultAvoidCullingShearableThreshold = copyFrom.DefaultAvoidCullingShearableThreshold;
+        DefaultAvoidCullingNamed = copyFrom.DefaultAvoidCullingNamed;
         DefaultUnassignTraining = copyFrom.DefaultUnassignTraining;
         DefaultTrainYoung = copyFrom.DefaultTrainYoung;
         DefaultMasterMode = copyFrom.DefaultMasterMode;
@@ -101,6 +103,12 @@ internal sealed class PawnKindSettings : IExposable
             width,
             DrawCullingSection,
             "ColonyManagerRedux.Livestock.ManagerSettings.DefaultCullingHeader".Translate()
+        );
+        Widgets_Section.Section(
+            ref position,
+            width,
+            DrawCullingExceptionsSection,
+            "ColonyManagerRedux.Livestock.ManagerSettings.DefaultCullingExceptionsHeader".Translate()
         );
         Widgets_Section.Section(
             ref position,
@@ -267,7 +275,14 @@ internal sealed class PawnKindSettings : IExposable
         }
         pos.y += ListEntryHeight;
 
-        cellWidth = (width - (Margin * 2)) / 3f;
+        return pos.y - start.y;
+    }
+
+    private float DrawCullingExceptionsSection(Vector2 pos, float width)
+    {
+        var start = pos;
+
+        var cellWidth = (width - (Margin * 2)) / 3f;
         var cullingOptionRect = new Rect(pos.x, pos.y, cellWidth, ListEntryHeight);
 
         Utilities.DrawToggle(
@@ -300,6 +315,18 @@ internal sealed class PawnKindSettings : IExposable
         );
 
         pos.y += ListEntryHeight;
+        cullingOptionRect = new Rect(pos.x, pos.y, cellWidth, ListEntryHeight);
+
+        Utilities.DrawToggle(
+            cullingOptionRect,
+            "ColonyManagerRedux.Livestock.AvoidCullingNamed".Translate(),
+            "ColonyManagerRedux.Livestock.AvoidCullingNamed.Tip".Translate(),
+            ref DefaultAvoidCullingNamed,
+            font: GameFont.Tiny,
+            wrap: false
+        );
+
+        pos.y += ListEntryHeight;
 
         Utilities.DrawToggle(
             ref pos,
@@ -323,7 +350,7 @@ internal sealed class PawnKindSettings : IExposable
             pos.y += ListEntryHeight;
 
             var sliderRect = new Rect(pos.x, pos.y, width, SliderHeight);
-            DefaultAvoidCullingMilkableThreshold = GUI.HorizontalSlider(
+            DefaultAvoidCullingMilkableThreshold = Widgets.HorizontalSlider(
                 sliderRect,
                 DefaultAvoidCullingMilkableThreshold,
                 0,
@@ -354,7 +381,7 @@ internal sealed class PawnKindSettings : IExposable
             pos.y += ListEntryHeight;
 
             var sliderRect = new Rect(pos.x, pos.y, width, SliderHeight);
-            DefaultAvoidCullingShearableThreshold = GUI.HorizontalSlider(
+            DefaultAvoidCullingShearableThreshold = Widgets.HorizontalSlider(
                 sliderRect,
                 DefaultAvoidCullingShearableThreshold,
                 0,
@@ -707,6 +734,7 @@ internal sealed class PawnKindSettings : IExposable
             "defaultAvoidCullingShearableThreshold",
             0.7f
         );
+        Scribe_Values.Look(ref DefaultAvoidCullingNamed, "defaultAvoidCullingNamed", false);
 
         Scribe_Collections.Look(ref EnabledTrainingTargets, "enabledTrainingTargets", LookMode.Def);
         Scribe_Values.Look(ref DefaultUnassignTraining, "defaultUnassignTraining", false);
@@ -770,20 +798,12 @@ internal sealed class ManagerSettings_Livestock : ManagerSettings
     private PawnKindSettings defaults = new();
     private Dictionary<PawnKindDef, PawnKindSettings> overrides = [];
 
-    private List<PawnKindDef>? pawnKindDefs;
-    private List<PawnKindDef> PawnKindDefs
-    {
-        get
-        {
-            pawnKindDefs ??=
-            [
-                .. DefDatabase<PawnKindDef>
-                    .AllDefs.Where(p => p.RaceProps.Animal)
-                    .OrderBy(p => p.GetLabelPlural()),
-            ];
-            return pawnKindDefs;
-        }
-    }
+    private List<PawnKindDef> PawnKindDefs =>
+        field ??= [
+            .. DefDatabase<PawnKindDef>
+                .AllDefs.Where(p => p.RaceProps.Animal)
+                .OrderBy(p => p.GetLabelPlural()),
+        ];
 
     private int _currentLivestockSettingsTab = -1;
     private PawnKindSettings? currentOverrideTab;

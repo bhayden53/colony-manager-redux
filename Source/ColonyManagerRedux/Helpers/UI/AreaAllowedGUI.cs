@@ -85,8 +85,8 @@ public static class AreaAllowedGUI
             rect.width -= lrMargin * 2;
         }
 
-        var allAreas = map.areaManager.AllAreas;
-        var areaCount = 1 + allAreas.Count(a => a.AssignableAsAllowed());
+        var assignableAreas = map.areaManager.AllAreas.Where(a => a.AssignableAsAllowed()).ToList();
+        var areaCount = 1 + assignableAreas.Count;
 
         if (areaCount < countPerRow)
         {
@@ -102,7 +102,7 @@ public static class AreaAllowedGUI
         var nullAreaRect = new Rect(rect.x, rect.y, widthPerArea, rect.height / areaRows);
         DoAreaSelector(nullAreaRect, ref allowedArea, null);
         var areaIndex = 1;
-        foreach (var area in allAreas.Where(a => a.AssignableAsAllowed()))
+        foreach (var area in assignableAreas)
         {
             var xOffset = areaIndex % countPerRow * widthPerArea;
             var yOffset = areaIndex / countPerRow * Constants.ListEntryHeight;
@@ -118,6 +118,39 @@ public static class AreaAllowedGUI
 
         Text.WordWrap = true;
         Text.Font = GameFont.Small;
+    }
+
+    /// <summary>
+    /// Draws the allowed area selector UI followed by an "invert area" toggle below it.
+    /// </summary>
+    /// <param name="pos">Reference to the position to start drawing.</param>
+    /// <param name="width">The width of the selector area.</param>
+    /// <param name="area">Reference to the currently selected area.</param>
+    /// <param name="invert">Reference to whether the area should be inverted.</param>
+    /// <param name="countPerRow">Number of areas per row.</param>
+    /// <param name="map">The map containing the areas.</param>
+    /// <param name="margin">Optional margin for the selector area.</param>
+    /// <returns>The total height drawn.</returns>
+    public static float DoAllowedAreaSelectorsWithInvert(
+        ref Vector2 pos,
+        float width,
+        ref Area? area,
+        ref bool invert,
+        int countPerRow,
+        Map map,
+        float margin = 0
+    )
+    {
+        var start = pos;
+        DoAllowedAreaSelectors(ref pos, width, ref area, countPerRow, map, margin);
+        Utilities.DrawToggle(
+            ref pos,
+            width,
+            "ColonyManagerRedux.InvertArea".Translate(),
+            "ColonyManagerRedux.InvertArea.Tip".Translate(),
+            ref invert
+        );
+        return pos.y - start.y;
     }
 
     /// <summary>
@@ -149,14 +182,14 @@ public static class AreaAllowedGUI
             rect.width -= lrMargin * 2;
         }
 
-        var allAreas = map.areaManager.AllAreas;
-        var areaCount = allAreas.Count(a => a.AssignableAsAllowed());
+        var assignableAreas = map.areaManager.AllAreas.Where(a => a.AssignableAsAllowed()).ToList();
+        var areaCount = assignableAreas.Count;
 
         var widthPerArea = rect.width / areaCount;
         Text.WordWrap = false;
         Text.Font = GameFont.Tiny;
         var areaIndex = 0;
-        foreach (var area in allAreas.Where(a => a.AssignableAsAllowed()))
+        foreach (var area in assignableAreas)
         {
             var xOffset = areaIndex * widthPerArea;
             var areaRect = new Rect(rect.x + xOffset, rect.y, widthPerArea, rect.height);

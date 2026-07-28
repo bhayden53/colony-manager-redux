@@ -42,32 +42,34 @@ public partial class History
 
         public Chapter()
         {
-            counts = [.. Periods.Select(_ => new CircularBuffer<int>(entriesPerInterval, [0]))];
-            targets =
-            [
-                .. Periods.Select(_ => new CircularBuffer<(int, int)>(
-                    entriesPerInterval,
-                    [(0, 0)]
-                )),
-            ];
+            counts = BuildBuffers();
+            targets = BuildTargetBuffers();
         }
 
         public Chapter(HistoryLabel label, int entriesPerInterval, Color color)
-            : this()
         {
             this.label = label;
             this.entriesPerInterval = entriesPerInterval;
             LineColor = color;
+            counts = BuildBuffers();
+            targets = BuildTargetBuffers();
         }
 
         public Chapter(ThingDefCountClass thingDefCount, int entriesPerInterval, Color color)
-            : this()
         {
             label = new DefHistoryLabel<ThingDef>(thingDefCount.thingDef);
             ThingDefCount = thingDefCount;
             this.entriesPerInterval = entriesPerInterval;
             LineColor = color;
+            counts = BuildBuffers();
+            targets = BuildTargetBuffers();
         }
+
+        private CircularBuffer<int>[] BuildBuffers() =>
+            [.. Periods.Select(_ => new CircularBuffer<int>(entriesPerInterval, [0]))];
+
+        private CircularBuffer<(int position, int target)>[] BuildTargetBuffers() =>
+            [.. Periods.Select(_ => new CircularBuffer<(int, int)>(entriesPerInterval, [(0, 0)]))];
 
         public Texture2D Texture
         {
@@ -128,6 +130,17 @@ public partial class History
                 counts[(int)period] = count;
                 targets[(int)period] = target;
             }
+        }
+
+        // Resets this chapter's stored data back to its just-created state, without touching
+        // its def/label/color, which are structural and tied to the job's configuration rather
+        // than the historical data itself.
+        public void Clear()
+        {
+            counts = BuildBuffers();
+            targets = BuildTargetBuffers();
+            _observedMax = -1;
+            _specificMax = -1;
         }
 
         public void Add(int newCount, int newTarget, int tick)

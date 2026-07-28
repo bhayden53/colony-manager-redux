@@ -2,6 +2,8 @@
 // Copyright Karel Kroeze, 2018-2020
 // Copyright (c) 2024–2025 Alexander Krivács Schrøder
 
+using System.Diagnostics.CodeAnalysis;
+
 namespace ColonyManagerRedux;
 
 /// <summary>
@@ -24,6 +26,8 @@ public class Manager : MapComponent, ILoadReferenceable
 
     private bool _hasCheckedAncientDangerRect;
     private CellRect? _ancientDangerRect;
+
+    private bool _hasCheckedDefaultTemplate;
 
     /// <summary>
     /// (Obsolete) Gets the ancient danger rectangle for the map.
@@ -90,7 +94,8 @@ public class Manager : MapComponent, ILoadReferenceable
         [
             .. DefDatabase<ManagerDef>
                 .AllDefs.OrderBy(m => m.order)
-                .Select(m => ManagerDefMaker.MakeManagerTab(m, this)),
+                .Select(m => ManagerDefMaker.MakeManagerTab(m, this))
+                .OfType<ManagerTab>(),
         ];
 
         _comps = [];
@@ -145,9 +150,10 @@ public class Manager : MapComponent, ILoadReferenceable
     /// </summary>
     /// <param name="manager">The <see cref="Manager"/> instance to convert.</param>
     /// <returns>The <see cref="Map"/> associated with the manager, or <c>null</c> if the manager is <c>null</c>.</returns>
-    public static implicit operator Map(Manager manager)
+    [return: NotNullIfNotNull(nameof(manager))]
+    public static implicit operator Map?(Manager? manager)
     {
-        return manager?.map!;
+        return manager?.map;
     }
 
     /// <summary>
@@ -168,6 +174,8 @@ public class Manager : MapComponent, ILoadReferenceable
 
         Scribe_Values.Look(ref _hasCheckedAncientDangerRect, "hasCheckedAncientDangerRect", false);
         Scribe_Collections.Look(ref _ancientDangerRects, "ancientDangerRects", LookMode.Value);
+
+        Scribe_Values.Look(ref _hasCheckedDefaultTemplate, "hasCheckedDefaultTemplate", false);
 
         _tmpExposableTabs.AddRange(Tabs.OfType<IExposable>());
         using var _ = new DoOnDispose(_tmpExposableTabs.Clear);
@@ -195,7 +203,17 @@ public class Manager : MapComponent, ILoadReferenceable
 
         foreach (var comp in _comps)
         {
-            comp.PostExposeData();
+            try
+            {
+                comp.PostExposeData();
+            }
+            catch (Exception err)
+            {
+                ColonyManagerReduxMod.Instance.LogException(
+                    $"ManagerComp caused exception during {nameof(ManagerComp.PostExposeData)}",
+                    err
+                );
+            }
         }
     }
 
@@ -223,12 +241,32 @@ public class Manager : MapComponent, ILoadReferenceable
 
         foreach (var job in _jobTracker.Jobs)
         {
-            job.FinalizeInit();
+            try
+            {
+                job.FinalizeInit();
+            }
+            catch (Exception err)
+            {
+                ColonyManagerReduxMod.Instance.LogException(
+                    $"ManagerJob caused exception during {nameof(ManagerJob.FinalizeInit)}",
+                    err
+                );
+            }
         }
 
         foreach (var comp in _comps)
         {
-            comp.FinalizeInit();
+            try
+            {
+                comp.FinalizeInit();
+            }
+            catch (Exception err)
+            {
+                ColonyManagerReduxMod.Instance.LogException(
+                    $"ManagerComp caused exception during {nameof(ManagerComp.FinalizeInit)}",
+                    err
+                );
+            }
         }
 
         // Let's retroactively finish research that should be finished for the given starting faction.
@@ -362,21 +400,137 @@ public class Manager : MapComponent, ILoadReferenceable
     }
 
     /// <summary>
-    /// Attempts to execute the next available manager job, if any.
+    /// Attempts to execute the next available manager job, if any, running both its gather
+    /// and execute phases back-to-back.
     /// </summary>
     /// <returns>
     /// A <see cref="Coroutine"/> representing the job execution, or <c>null</c> if no job was executed.
     /// </returns>
-    public Coroutine? TryDoWork() => JobTracker.TryDoNextJob();
+    public Coroutine? TryDoWork()
+    {
+        AnyBoxed<JobTracker.PendingJobWork?> pendingWork = new(null);
+        var gatherCoroutine = JobTracker.TryGatherNextJobWork(pendingWork);
+        return gatherCoroutine == null ? null : TryDoWorkInner();
+
+        Coroutine TryDoWorkInner()
+        {
+            yield return gatherCoroutine.ResumeWhenOtherCoroutineIsCompleted();
+            if (pendingWork.Value != null)
+            {
+                yield return JobTracker
+                    .TryExecuteJobWork(pendingWork.Value)
+                    .ResumeWhenOtherCoroutineIsCompleted();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gathers the information needed for the next available manager job to do its work,
+    /// without changing anything in the game. Must be followed by a matching call to
+    /// <see cref="TryExecuteWork"/> using the same <paramref name="pendingWork"/>.
+    /// </summary>
+    /// <param name="pendingWork">Receives the gathered job state to pass to <see cref="TryExecuteWork"/>.</param>
+    /// <returns>
+    /// A <see cref="Coroutine"/> representing the gather operation, or <c>null</c> if there was no job to do.
+    /// </returns>
+    public Coroutine? TryGatherWork(AnyBoxed<JobTracker.PendingJobWork?> pendingWork) =>
+        JobTracker.TryGatherNextJobWork(pendingWork);
+
+    /// <summary>
+    /// Executes the job work gathered by a preceding call to <see cref="TryGatherWork"/>.
+    /// </summary>
+    /// <param name="pendingWork">The job state gathered by <see cref="TryGatherWork"/>.</param>
+    /// <returns>A <see cref="Coroutine"/> representing the execute operation.</returns>
+    public Coroutine TryExecuteWork(JobTracker.PendingJobWork pendingWork) =>
+        JobTracker.TryExecuteJobWork(
+            pendingWork ?? throw new ArgumentNullException(nameof(pendingWork))
+        );
+
+    /// <summary>
+    /// Applies the configured default manager job template to this map, but only the first time
+    /// it is called for this map (subsequent manager stations built on the same map are ignored).
+    /// Does nothing if auto-applying is disabled, no default template is configured, or the
+    /// configured template no longer exists.
+    /// </summary>
+    internal void TryApplyDefaultTemplateOnFirstManagerStation()
+    {
+        var alreadyChecked = _hasCheckedDefaultTemplate;
+        _hasCheckedDefaultTemplate = true;
+
+        var settings = ColonyManagerReduxMod.Settings;
+        var templateName = settings.DefaultTemplateName;
+        var wouldApply = ShouldApplyDefaultTemplate(
+            alreadyChecked,
+            settings.AutoApplyDefaultTemplateOnFirstStation,
+            templateName,
+            ManagerJobTemplates.TemplateExists
+        );
+        if (!wouldApply)
+        {
+            return;
+        }
+
+        var modMismatchDetected = ScribeModMismatchUtility.TryDetectModMismatch(
+            ManagerJobTemplates.FilePath(templateName!),
+            out _,
+            out _
+        );
+        if (ShouldSkipDefaultTemplateForModMismatch(wouldApply, modMismatchDetected))
+        {
+            Messages.Message(
+                "ColonyManagerRedux.Templates.DefaultTemplateSkippedModMismatch".Translate(
+                    templateName
+                ),
+                MessageTypeDefOf.RejectInput
+            );
+            return;
+        }
+
+        var count = ManagerJobTemplates.ApplyTemplate(this, templateName!);
+        if (count is int addedCount and > 0)
+        {
+            Messages.Message(
+                "ColonyManagerRedux.DefaultTemplateApplied".Translate(addedCount, templateName),
+                MessageTypeDefOf.TaskCompletion
+            );
+        }
+    }
+
+    /// <summary>
+    /// Decides whether the default manager job template should be applied. Kept separate from
+    /// <see cref="TryApplyDefaultTemplateOnFirstManagerStation"/> so this is unit-testable without
+    /// live settings or a template store.
+    /// </summary>
+    internal static bool ShouldApplyDefaultTemplate(
+        bool alreadyChecked,
+        bool autoApplyEnabled,
+        string? templateName,
+        Func<string, bool> templateExists
+    ) =>
+        !alreadyChecked
+        && autoApplyEnabled
+        && !string.IsNullOrEmpty(templateName)
+        && templateExists(templateName!);
+
+    /// <summary>
+    /// Decides whether an otherwise-applicable default template should be skipped because its
+    /// mod list doesn't match the currently active mods. Kept separate so this trivial
+    /// combination is unit-testable without live Scribe state.
+    /// </summary>
+    internal static bool ShouldSkipDefaultTemplateForModMismatch(
+        bool wouldApply,
+        bool modMismatchDetected
+    ) => wouldApply && modMismatchDetected;
 
     internal int GetNextManagerJobID()
     {
         if (Scribe.mode == LoadSaveMode.LoadingVars && !_wasLoaded)
         {
             ColonyManagerReduxMod.Instance.LogWarning(
-                "Getting next unique manager job ID during LoadingVars before Manager was loaded. Assigning a random value."
+                "Getting next unique manager job ID during LoadingVars before Manager was "
+                    + "loaded. Searching for an unused ID."
             );
-            return Rand.Int;
+            return GetUnusedManagerJobID();
         }
         if (Scribe.mode == LoadSaveMode.Saving)
         {
@@ -389,11 +543,45 @@ public class Manager : MapComponent, ILoadReferenceable
         if (_nextManagerJobID == int.MaxValue)
         {
             ColonyManagerReduxMod.Instance.LogWarning(
-                "Next manager job ID is at max value. Resetting to 0. This may cause bugs."
+                "Next manager job ID is at max value. Searching for an unused ID."
             );
-            _nextManagerJobID = 0;
+            _nextManagerJobID = GetUnusedManagerJobID();
         }
         return result;
+    }
+
+    // Finds the lowest ID not currently in use by any tracked job, so IDs assigned outside the
+    // normal incrementing counter (e.g. during a loading race, or after the counter overflows)
+    // can't collide with an existing job's load ID.
+    private int GetUnusedManagerJobID() =>
+        FindLowestUnusedId(JobTracker.Jobs.Select(job => job.LoadID));
+
+    /// <summary>
+    /// Walks upward from 0 to find the lowest ID not present in <paramref name="usedIds"/>. Kept
+    /// separate from <see cref="GetUnusedManagerJobID"/> so this is unit-testable without a live
+    /// <see cref="JobTracker"/>.
+    /// </summary>
+    internal static int FindLowestUnusedId(IEnumerable<int> usedIds)
+    {
+        var used = usedIds.ToHashSet();
+        var candidate = 0;
+        while (used.Contains(candidate))
+        {
+            candidate++;
+        }
+        return candidate;
+    }
+
+    /// <summary>
+    /// Clears the recorded history for every job tracked by this manager, without removing the
+    /// jobs themselves.
+    /// </summary>
+    public void PurgeHistory()
+    {
+        foreach (var job in JobTracker.Jobs)
+        {
+            job.CompOfType<CompManagerJobHistory>()?.History.Clear();
+        }
     }
 
     /// <summary>
