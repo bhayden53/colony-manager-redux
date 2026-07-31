@@ -164,7 +164,8 @@ internal static class ManagerTests
         var result = Manager.StartingResearchProjectsToFinish<string, string>(
             ["ManagerBasics"],
             null,
-            (_, _) => true
+            (_, _) => true,
+            _ => false
         );
         Assert.ThatCollection(result.ToList()).Is.Empty();
     }
@@ -176,25 +177,44 @@ internal static class ManagerTests
             .StartingResearchProjectsToFinish(
                 ["ManagerBasics", "PowerManagement"],
                 ["ClassicStart"],
-                (project, tag) => project == "ManagerBasics" && tag == "ClassicStart"
+                (project, tag) => project == "ManagerBasics" && tag == "ClassicStart",
+                _ => false
             )
             .ToList();
         Assert.ThatCollection(result).Has.Count(1);
         Assert.ThatCollection(result).Does.Contain("ManagerBasics");
     }
 
-    // Captures pre-fix behavior: already-finished projects are selected again, and a project
-    // matching several starting tags is selected once per tag.
+    // Regression guard for the CHANGELOG [Unreleased] fix: FinalizeInit used to call
+    // FinishProject for starting research on every map load, even when the project was already
+    // finished, re-triggering every other mod's FinishProject postfix mid-load (observed as a
+    // NullReferenceException in Nice Research Tab's research queue).
     [Test]
-    public static void StartingResearchProjectsToFinishSelectsOncePerMatchingTag()
+    public static void StartingResearchProjectsToFinishSkipsAlreadyFinishedProjects()
+    {
+        var result = Manager
+            .StartingResearchProjectsToFinish(
+                ["ManagerBasics", "PowerManagement"],
+                ["ClassicStart"],
+                (_, _) => true,
+                project => project == "ManagerBasics"
+            )
+            .ToList();
+        Assert.ThatCollection(result).Has.Count(1);
+        Assert.ThatCollection(result).Does.Contain("PowerManagement");
+    }
+
+    [Test]
+    public static void StartingResearchProjectsToFinishSelectsProjectMatchingSeveralTagsOnce()
     {
         var result = Manager
             .StartingResearchProjectsToFinish(
                 ["ManagerBasics"],
                 ["ClassicStart", "TribalStart"],
-                (_, _) => true
+                (_, _) => true,
+                _ => false
             )
             .ToList();
-        Assert.ThatCollection(result).Has.Count(2);
+        Assert.ThatCollection(result).Has.Count(1);
     }
 }

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The manager's own starting research projects are no longer re-finished on every map load. Previously, loading a save re-ran the research completion logic for them each time, which also re-triggered every other mod's research-completed hooks in the middle of loading — visible in logs as errors from mods that listen for finished research (e.g. a NullReferenceException from Nice Research Tab's research queue on each load). The retroactive finish now only applies to projects that aren't already finished, so it runs once when it actually has something to do.
+
 ## [0.16.0] - 2026-07-17
 
 ### Added

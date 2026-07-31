@@ -276,7 +276,8 @@ public class Manager : MapComponent, ILoadReferenceable
                     r.tab == ManagerResearchTabDefOf.CMR_ResearchTab
                 ),
                 Faction.OfPlayer.def.startingResearchTags,
-                static (project, tag) => project.HasTag(tag)
+                static (project, tag) => project.HasTag(tag),
+                static project => project.IsFinished
             )
         )
         {
@@ -568,28 +569,33 @@ public class Manager : MapComponent, ILoadReferenceable
 
     /// <summary>
     /// Selects which of the manager's own research projects should be retroactively finished
-    /// for a faction's starting-research tags. Kept separate from <see cref="FinalizeInit"/> so
+    /// for a faction's starting-research tags. Projects that are already finished are skipped:
+    /// FinishProject is not idempotent from other mods' point of view (every Harmony postfix on
+    /// it runs again), so re-finishing on every map load re-triggered third-party
+    /// research-completion hooks mid-load. Kept separate from <see cref="FinalizeInit"/> so
     /// this is unit-testable without a live research manager or def database.
     /// </summary>
     internal static IEnumerable<TProject> StartingResearchProjectsToFinish<TProject, TTag>(
         IEnumerable<TProject> candidateProjects,
         IEnumerable<TTag>? startingResearchTags,
-        Func<TProject, TTag, bool> hasTag
+        Func<TProject, TTag, bool> hasTag,
+        Func<TProject, bool> isFinished
     )
     {
         if (startingResearchTags == null)
         {
             yield break;
         }
-        List<TProject> candidates = [.. candidateProjects];
-        foreach (var startingResearchTag in startingResearchTags)
+        List<TTag> tags = [.. startingResearchTags];
+        foreach (var project in candidateProjects)
         {
-            foreach (var project in candidates)
+            if (isFinished(project))
             {
-                if (hasTag(project, startingResearchTag))
-                {
-                    yield return project;
-                }
+                continue;
+            }
+            if (tags.Any(tag => hasTag(project, tag)))
+            {
+                yield return project;
             }
         }
     }
