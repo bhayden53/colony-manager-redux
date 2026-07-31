@@ -270,28 +270,22 @@ public class Manager : MapComponent, ILoadReferenceable
         }
 
         // Let's retroactively finish research that should be finished for the given starting faction.
-        var startingResearchTags = Faction.OfPlayer.def.startingResearchTags;
-        if (startingResearchTags != null)
+        foreach (
+            var project in StartingResearchProjectsToFinish(
+                DefDatabase<ResearchProjectDef>.AllDefs.Where(r =>
+                    r.tab == ManagerResearchTabDefOf.CMR_ResearchTab
+                ),
+                Faction.OfPlayer.def.startingResearchTags,
+                static (project, tag) => project.HasTag(tag)
+            )
+        )
         {
-            foreach (var startingResearchTag in startingResearchTags)
-            {
-                foreach (
-                    var allDef in DefDatabase<ResearchProjectDef>.AllDefs.Where(r =>
-                        r.tab == ManagerResearchTabDefOf.CMR_ResearchTab
-                    )
-                )
-                {
-                    if (allDef.HasTag(startingResearchTag))
-                    {
-                        Find.ResearchManager.FinishProject(
-                            allDef,
-                            doCompletionDialog: false,
-                            null,
-                            doCompletionLetter: false
-                        );
-                    }
-                }
-            }
+            Find.ResearchManager.FinishProject(
+                project,
+                doCompletionDialog: false,
+                null,
+                doCompletionLetter: false
+            );
         }
 
         _wasLoaded = true;
@@ -570,6 +564,34 @@ public class Manager : MapComponent, ILoadReferenceable
             candidate++;
         }
         return candidate;
+    }
+
+    /// <summary>
+    /// Selects which of the manager's own research projects should be retroactively finished
+    /// for a faction's starting-research tags. Kept separate from <see cref="FinalizeInit"/> so
+    /// this is unit-testable without a live research manager or def database.
+    /// </summary>
+    internal static IEnumerable<TProject> StartingResearchProjectsToFinish<TProject, TTag>(
+        IEnumerable<TProject> candidateProjects,
+        IEnumerable<TTag>? startingResearchTags,
+        Func<TProject, TTag, bool> hasTag
+    )
+    {
+        if (startingResearchTags == null)
+        {
+            yield break;
+        }
+        List<TProject> candidates = [.. candidateProjects];
+        foreach (var startingResearchTag in startingResearchTags)
+        {
+            foreach (var project in candidates)
+            {
+                if (hasTag(project, startingResearchTag))
+                {
+                    yield return project;
+                }
+            }
+        }
     }
 
     /// <summary>

@@ -157,4 +157,44 @@ internal static class ManagerTests
             )
             .Is.False();
     }
+
+    [Test]
+    public static void StartingResearchProjectsToFinishReturnsEmptyWhenTagsNull()
+    {
+        var result = Manager.StartingResearchProjectsToFinish<string, string>(
+            ["ManagerBasics"],
+            null,
+            (_, _) => true
+        );
+        Assert.ThatCollection(result.ToList()).Is.Empty();
+    }
+
+    [Test]
+    public static void StartingResearchProjectsToFinishSelectsOnlyProjectsMatchingATag()
+    {
+        var result = Manager
+            .StartingResearchProjectsToFinish(
+                ["ManagerBasics", "PowerManagement"],
+                ["ClassicStart"],
+                (project, tag) => project == "ManagerBasics" && tag == "ClassicStart"
+            )
+            .ToList();
+        Assert.ThatCollection(result).Has.Count(1);
+        Assert.ThatCollection(result).Does.Contain("ManagerBasics");
+    }
+
+    // Captures pre-fix behavior: already-finished projects are selected again, and a project
+    // matching several starting tags is selected once per tag.
+    [Test]
+    public static void StartingResearchProjectsToFinishSelectsOncePerMatchingTag()
+    {
+        var result = Manager
+            .StartingResearchProjectsToFinish(
+                ["ManagerBasics"],
+                ["ClassicStart", "TribalStart"],
+                (_, _) => true
+            )
+            .ToList();
+        Assert.ThatCollection(result).Has.Count(2);
+    }
 }
