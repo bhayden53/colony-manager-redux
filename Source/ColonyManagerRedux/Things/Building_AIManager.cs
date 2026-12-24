@@ -1,6 +1,6 @@
-// Building_ManagerStation.cs
+// Building_AIManager.cs
 // Copyright Karel Kroeze, 2017-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 namespace ColonyManagerRedux;
 
@@ -86,7 +86,7 @@ public class Building_AIManager : Building
                 (int)(value.b * 255),
                 0
             );
-            Glower.Props.glowColor = newColour;
+            Glower.GlowColor = newColour;
             _primaryColor = value;
             _glowDirty = true;
         }
@@ -131,7 +131,31 @@ public class Building_AIManager : Building
         }
     }
 
-    private CoroutineHandle? handle;
+    private ManagerRun? run;
+
+    /// <summary>The run this AI manager is working on, while it is still in progress.</summary>
+    internal ManagerRun? RunningWork => run is { IsCompleted: false } ? run : null;
+
+    internal bool IsRunningWork => RunningWork != null;
+
+    /// <inheritdoc/>
+    public override void DeSpawn(DestroyMode mode = DestroyMode.Vanish)
+    {
+        PauseRunningWork("was despawned");
+        base.DeSpawn(mode);
+    }
+
+    private void PauseRunningWork(string reason)
+    {
+        if (RunningWork is { } runningWork)
+        {
+            ColonyManagerReduxMod.Instance.LogVerboseMessage(
+                $"Pausing AI manager's active run because it {reason}."
+            );
+            runningWork.Pause();
+        }
+        run = null;
+    }
 
     /// <inheritdoc/>
 #if v1_5
@@ -145,6 +169,10 @@ public class Building_AIManager : Building
         if (Powered != PowerTrader.PowerOn)
         {
             Powered = PowerTrader.PowerOn;
+            if (!Powered)
+            {
+                PauseRunningWork("lost power");
+            }
         }
 
         if (Powered)
@@ -152,68 +180,62 @@ public class Building_AIManager : Building
             var tick = Find.TickManager.TicksGame;
 
             // random blinking on secondary
-            if (tick % 30 == Rand.RangeInclusive(0, 25))
+            if (SecondaryBlinksAt(tick, thingIDNumber))
             {
                 SecondaryColourIndex = (SecondaryColourIndex + 1) % _colors.Length;
             }
 
             // primary colour
-            if (tick % 250 == 0)
+            var step = DecideAIManagerStep(
+                tick % 250 == 0,
+                run != null,
+                run?.IsCompleted == true,
+                () => WorkGiver_Manage.AnyOtherManagerRunning(Map, null, this)
+            );
+            if (step.FullPower is { } fullPower)
             {
-                if (handle != null)
+                PowerTrader.PowerOutput = fullPower
+                    ? -PowerTrader.Props.PowerConsumption
+                    : -PowerTrader.Props.idlePowerDraw;
+            }
+            if (step.ClearHandle)
+            {
+                ColonyManagerReduxMod.Instance.LogVerboseMessage(
+                    $"AI Manager completed active job"
+                );
+                run = null;
+            }
+            if (step.PrimaryColor is { } stepColor)
+            {
+                PrimaryColour = stepColor;
+            }
+            if (step.CheckForWork)
+            {
+                ColonyManagerReduxMod.Instance.LogVerboseMessage(
+                    $"Setting up a job due to AI manager seeing there's work to do..."
+                );
+                run = Manager.For(Map).JobTracker.ContinueOrStartRun(mayExecute: true);
+                if (run != null)
                 {
-                    if (handle.IsCompleted)
-                    {
-                        ColonyManagerReduxMod.Instance.LogVerboseMessage(
-                            $"AI Manager completed active job"
-                        );
-                        handle = null;
-                        PrimaryColour = Color.red;
-                        PowerTrader.PowerOutput = -PowerTrader.Props.idlePowerDraw;
-                    }
-                    else
-                    {
-                        PowerTrader.PowerOutput = -PowerTrader.Props.PowerConsumption;
-                        PrimaryColour = Color.green;
-                    }
+                    ColonyManagerReduxMod.Instance.LogVerboseMessage(() =>
+                        $"...job started @ game tick {Find.TickManager.TicksGame}."
+                    );
+                    PrimaryColour = Color.green;
                 }
                 else
                 {
-                    PowerTrader.PowerOutput = -PowerTrader.Props.PowerConsumption;
-                    ColonyManagerReduxMod.Instance.LogVerboseMessage(
-                        $"Setting up a job due to AI manager seeing there's work to do..."
-                    );
-                    var coroutine = Manager.For(Map).TryDoWork();
-                    PrimaryColour = coroutine != null ? Color.green : Color.red;
-                    if (coroutine != null)
-                    {
-                        ColonyManagerReduxMod.Instance.LogVerboseMessage(
-                            $"...job started @ game tick {Find.TickManager.TicksGame}."
-                        );
-                        PrimaryColour = Color.green;
-                        handle = MultiTickCoroutineManager.StartCoroutine(coroutine);
-                    }
-                    else
-                    {
-                        ColonyManagerReduxMod.Instance.LogVerboseMessage(
-                            $"...there was no job to do."
-                        );
-                        PrimaryColour = Color.red;
-                    }
+                    ColonyManagerReduxMod.Instance.LogVerboseMessage($"...there was no job to do.");
+                    PrimaryColour = Color.red;
                 }
-            }
-            else
-            {
-                PowerTrader.PowerOutput = -PowerTrader.Props.idlePowerDraw;
             }
 
             // blinking on primary
-            if (tick % 30 == 0)
+            var blinkPhase = BlinkPhaseAt(tick);
+            if (blinkPhase == BlinkPhase.On)
             {
                 PrimaryColourBlinker = PrimaryColour;
             }
-
-            if (tick % 30 == 25)
+            else if (blinkPhase == BlinkPhase.Off)
             {
                 PrimaryColourBlinker = Color.black;
             }
@@ -243,4 +265,56 @@ public class Building_AIManager : Building
             _glowDirty = false;
         }
     }
+
+    /// <summary>What the AI manager does on a tick, before looking for work.</summary>
+    /// <param name="CheckForWork">Whether to look for a job to start.</param>
+    /// <param name="ClearHandle">Whether the running job has finished and its handle is dropped.</param>
+    /// <param name="FullPower">Whether to draw full power instead of idle power; null keeps the current draw.</param>
+    /// <param name="PrimaryColor">The new primary LED colour, if the step decides one.</param>
+    internal readonly record struct AIManagerStep(
+        bool CheckForWork,
+        bool ClearHandle,
+        bool? FullPower,
+        Color? PrimaryColor
+    );
+
+    internal static AIManagerStep DecideAIManagerStep(
+        bool isWorkCheckTick,
+        bool hasHandle,
+        bool handleCompleted,
+        Func<bool> otherManagerRunning
+    ) =>
+        !isWorkCheckTick ? new(false, false, null, null)
+        : !hasHandle
+            ? (
+                otherManagerRunning()
+                    ? new(false, false, false, null)
+                    : new(true, false, true, null)
+            )
+        : handleCompleted ? new(false, true, false, Color.red)
+        : new(false, false, true, Color.green);
+
+    /// <summary>
+    /// Whether the secondary LED moves to its next colour on <paramref name="tick"/>, for the
+    /// AI manager with ID <paramref name="thingID"/>. Seeded, so it doesn't advance the game's
+    /// random number generator.
+    /// </summary>
+    internal static bool SecondaryBlinksAt(int tick, int thingID) =>
+        tick % 30 == Rand.RangeInclusiveSeeded(0, 25, Gen.HashCombineInt(thingID, tick));
+
+    /// <summary>Which way the primary LED blinker changes on a tick.</summary>
+    internal enum BlinkPhase
+    {
+        None,
+        On,
+        Off,
+    }
+
+    internal static BlinkPhase BlinkPhaseAt(int tick) =>
+        (tick % 30) switch
+        {
+            0 => BlinkPhase.On,
+            25 => BlinkPhase.Off,
+            _ => BlinkPhase.None,
+        };
 }

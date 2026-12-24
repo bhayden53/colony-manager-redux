@@ -1,29 +1,58 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <LanguageData>
     <!-- Main Manager Tab -->
+    <!-- params: {0}: reason -->
     <ColonyManagerRedux.Common.TabDisabledBecause>(disabled: {0})</ColonyManagerRedux.Common.TabDisabledBecause>
+    <ColonyManagerRedux.Common.NoTabsAvailable>No manager tabs are available. Turn on at least one manager under 'Active managers' in the mod settings.</ColonyManagerRedux.Common.NoTabsAvailable>
     <!-- Alert messages -->
-    <ColonyManagerRedux.Alerts.NoTableLabel>Need manager workspace or AI manager</ColonyManagerRedux.Alerts.NoTableLabel>
-    <ColonyManagerRedux.Alerts.NoTable>Manager jobs exist, but no manager workspace or AI manager has been constructed.</ColonyManagerRedux.Alerts.NoTable>
+    <!-- params: {0}: buildings -->
+    <ColonyManagerRedux.Alerts.NoTableLabel>Need {0}</ColonyManagerRedux.Alerts.NoTableLabel>
+    <!-- params: {0}: buildings -->
+    <ColonyManagerRedux.Alerts.NoTable>Manager jobs exist, but no {0} has been built.</ColonyManagerRedux.Alerts.NoTable>
+    <ColonyManagerRedux.Alerts.NoTable.Workspace>manager workspace</ColonyManagerRedux.Alerts.NoTable.Workspace>
+    <!-- params: {0}: workspace, {1}: aiManager -->
+    <ColonyManagerRedux.Alerts.NoTable.WorkspaceOrAIManager>{0} or {1}</ColonyManagerRedux.Alerts.NoTable.WorkspaceOrAIManager>
     <ColonyManagerRedux.Alerts.NoTable.ClickToBuild>(Click to build {0})</ColonyManagerRedux.Alerts.NoTable.ClickToBuild>
-    <ColonyManagerRedux.Alerts.NoTable.NoTableResearched>(None have not been researched yet. Click to open research.)</ColonyManagerRedux.Alerts.NoTable.NoTableResearched>
+    <ColonyManagerRedux.Alerts.NoTable.NoTableResearched>(None have been researched yet. Click to open research.)</ColonyManagerRedux.Alerts.NoTable.NoTableResearched>
     <ColonyManagerRedux.Alerts.NoManagerLabel>Need manager</ColonyManagerRedux.Alerts.NoManagerLabel>
-    <ColonyManagerRedux.Alerts.NoManager>Manager jobs exist, but no pawn has the managing job enabled, nor has an AI manager been constructed.\n\n(Click to open work window)</ColonyManagerRedux.Alerts.NoManager>
+    <!-- params: {0}: affectedMaps -->
+    <ColonyManagerRedux.Alerts.NoManager>Manager jobs exist, but no pawn has the managing job enabled.{0}\n\n(Click to open work window)</ColonyManagerRedux.Alerts.NoManager>
+    <!-- params: {0}: affectedMaps -->
+    <ColonyManagerRedux.Alerts.NoManagerOrAIManager>Manager jobs exist, but no pawn has the managing job enabled, nor has an AI manager been constructed.{0}\n\n(Click to open work window)</ColonyManagerRedux.Alerts.NoManagerOrAIManager>
     <ColonyManagerRedux.Alerts.ManagerDeskAndAIManagerLabel>Manager workspace is superfluous</ColonyManagerRedux.Alerts.ManagerDeskAndAIManagerLabel>
     <ColonyManagerRedux.Alerts.ManagerDeskAndAIManager>Because you have an AI manager that autonomously runs manager jobs, having a manager workspace is superfluous and it will not be used by colonists.</ColonyManagerRedux.Alerts.ManagerDeskAndAIManager>
     <ColonyManagerRedux.Alerts.AutoslaughterOverlapLabel>Auto-slaughter animal overlap</ColonyManagerRedux.Alerts.AutoslaughterOverlapLabel>
-    <ColonyManagerRedux.Alerts.AutoslaughterOverlap>You have configured both a Colony Manager livestock job and RimWorld's auto-slaughter to be responsible for maintaining animal count targets for one or more animals. These two systems will likely be in conflict, and you should either turn off the '{0}' setting for the manager job(s), or turn off auto-slaughter for the given animal(s). The animals that have an overlap are:\n\n{1}</ColonyManagerRedux.Alerts.AutoslaughterOverlap>
+    <ColonyManagerRedux.Alerts.AutoslaughterOverlap>You have configured both a Colony Manager livestock job and RimWorld's auto-slaughter to be responsible for maintaining animal count targets for one or more animals. These two systems will likely be in conflict, and you should either turn off the '{0}' setting for the manager job(s), or turn off auto-slaughter for the given animal(s). The animals that have an overlap are:\n\n{1}\n\n(Click to open the livestock job)</ColonyManagerRedux.Alerts.AutoslaughterOverlap>
+    <ColonyManagerRedux.Alerts.JobsErroredLabel>Manager jobs suspended by an error</ColonyManagerRedux.Alerts.JobsErroredLabel>
+    <ColonyManagerRedux.Alerts.JobsErrored>These manager jobs ran into an error and have been suspended. They won't do anything until you unsuspend them:\n\n{0}\n\nThe error is shown on each job's tab, and in the log. If it happens again after unsuspending, please report it.</ColonyManagerRedux.Alerts.JobsErrored>
+    <ColonyManagerRedux.Alerts.JobsErrored.ClickToOpen>(Click to open the job's tab)</ColonyManagerRedux.Alerts.JobsErrored.ClickToOpen>
+    <ColonyManagerRedux.Alerts.JobsOverTimeLimitLabel>Manager jobs suspended for taking too long</ColonyManagerRedux.Alerts.JobsOverTimeLimitLabel>
+    <!-- params: {0}: jobs -->
+    <ColonyManagerRedux.Alerts.JobsOverTimeLimit>These manager jobs took longer than the time limit twice in a row and have been suspended. They won't do anything until you unsuspend them:\n\n{0}\n\nEach job's tab explains what you can do about it.</ColonyManagerRedux.Alerts.JobsOverTimeLimit>
+    <ColonyManagerRedux.Alerts.AffectedMaps>Affected maps: {0}</ColonyManagerRedux.Alerts.AffectedMaps>
+    <ColonyManagerRedux.Alerts.OnMap>{0} on {1}</ColonyManagerRedux.Alerts.OnMap>
     <ColonyManagerRedux.Alerts.JobsNotUpdatingLabel>Manager jobs are not updating</ColonyManagerRedux.Alerts.JobsNotUpdatingLabel>
-    <ColonyManagerRedux.Alerts.JobsNotUpdating>You have manager jobs configured that haven't been updated in {0} since they were due for an update. Make sure your managers aren't so busy with other tasks that they don't have time to update your manager jobs.\n\n(Click to open work window)</ColonyManagerRedux.Alerts.JobsNotUpdating>
+    <ColonyManagerRedux.Alerts.JobsNotUpdating>You have manager jobs configured that haven't been updated in {0} since they were due for an update. Make sure your managers aren't so busy with other tasks that they don't have time to update your manager jobs.{1}\n\n(Click to open work window)</ColonyManagerRedux.Alerts.JobsNotUpdating>
     <!-- Common -->
     <ColonyManagerRedux.Common.Manage>Manage!</ColonyManagerRedux.Common.Manage>
+    <ColonyManagerRedux.Common.Manage.Tip>Have your managers start managing this job.</ColonyManagerRedux.Common.Manage.Tip>
     <ColonyManagerRedux.Common.Delete>Delete</ColonyManagerRedux.Common.Delete>
+    <ColonyManagerRedux.Common.Delete.Tip>Stop managing this job and delete it, cancelling any work it has ordered that hasn't been done yet.\n\nShift-click to delete without being asked for confirmation.</ColonyManagerRedux.Common.Delete.Tip>
+    <ColonyManagerRedux.Common.Delete.Confirm>Are you sure you want to delete this {0} job? This cannot be undone.</ColonyManagerRedux.Common.Delete.Confirm>
+    <ColonyManagerRedux.Common.Copy>Copy</ColonyManagerRedux.Common.Copy>
+    <ColonyManagerRedux.Common.Copy.Tip>Start a new job with this job's settings. Change what you need, then click 'Manage!' to have your managers start managing it.</ColonyManagerRedux.Common.Copy.Tip>
+    <ColonyManagerRedux.Common.Copy.Failed>This job could not be copied. See the log for the error.</ColonyManagerRedux.Common.Copy.Failed>
     <ColonyManagerRedux.Common.None>None</ColonyManagerRedux.Common.None>
     <ColonyManagerRedux.Common.Expensive.Tip>Enabling this setting may decrease performance, particularly on large maps, mountainous maps, jobs with many potential targets, and colonies with high numbers of colonists.</ColonyManagerRedux.Common.Expensive.Tip>
+    <!-- params: {0}: jobName -->
     <ColonyManagerRedux.Common.GoToJob>Go to {0} job</ColonyManagerRedux.Common.GoToJob>
+    <ColonyManagerRedux.Common.RefreshTargets.Tip>Refresh the list of targets, picking up any that have become available on this map since the list was last built.</ColonyManagerRedux.Common.RefreshTargets.Tip>
+    <ColonyManagerRedux.Common.TargetsLockedToMap.Tip>Targets are locked to this map: only those that can be found here are listed.\n\nClick to list every target in the game, including those this map can't provide.</ColonyManagerRedux.Common.TargetsLockedToMap.Tip>
+    <ColonyManagerRedux.Common.TargetsUnlocked.Tip>Targets are unlocked: every target in the game is listed, including those this map can't provide.\n\nClick to list only those that can be found on this map.</ColonyManagerRedux.Common.TargetsUnlocked.Tip>
     <!-- Jobs -->
     <ColonyManagerRedux.Job.New>New job</ColonyManagerRedux.Job.New>
     <ColonyManagerRedux.Job.NeverUpdatedTooltip>This job has never been updated.</ColonyManagerRedux.Job.NeverUpdatedTooltip>
+    <ColonyManagerRedux.Job.ForceUpdatePendingTooltip>This job has been queued for a forced update, and will be updated when a manager next does updates.</ColonyManagerRedux.Job.ForceUpdatePendingTooltip>
     <ColonyManagerRedux.Job.LastUpdatedTooltip>This job was last updated {0} ago.</ColonyManagerRedux.Job.LastUpdatedTooltip>
     <ColonyManagerRedux.Job.ScheduledToBeUpdatedTooltip>It is scheduled to be updated every {0}.</ColonyManagerRedux.Job.ScheduledToBeUpdatedTooltip>
     <ColonyManagerRedux.Job.ScheduledToBeUpdatedSuspendedTooltip>As the job is suspended, it won't currently be updated, but if it weren't suspended it would be scheduled to be updated every {0}.</ColonyManagerRedux.Job.ScheduledToBeUpdatedSuspendedTooltip>
@@ -42,10 +71,15 @@
     <ColonyManagerRedux.Job.JobHasbeenCompletedTooltip>Job threshold has been reached.</ColonyManagerRedux.Job.JobHasbeenCompletedTooltip>
     <ColonyManagerRedux.Job.JobHasBeenSuspendedTooltip>Job has been suspended.</ColonyManagerRedux.Job.JobHasBeenSuspendedTooltip>
     <ColonyManagerRedux.Job.JobHasBeenSuspendedDueToExceptionTooltip>Job has been suspended due to an exception. Unless the cause of exception has been sorted out, unsuspending it may cause another exception immediately.</ColonyManagerRedux.Job.JobHasBeenSuspendedDueToExceptionTooltip>
+    <ColonyManagerRedux.Job.JobHasBeenSuspendedOverTimeLimitTooltip>Job has been suspended for taking too long.</ColonyManagerRedux.Job.JobHasBeenSuspendedOverTimeLimitTooltip>
     <ColonyManagerRedux.Job.ClickToChangeJob>Click to {0} this job.</ColonyManagerRedux.Job.ClickToChangeJob>
     <ColonyManagerRedux.Job.Suspend>suspend</ColonyManagerRedux.Job.Suspend>
     <ColonyManagerRedux.Job.Unsuspend>unsuspend</ColonyManagerRedux.Job.Unsuspend>
     <ColonyManagerRedux.Job.CausedException>This job has been suspended because it caused an exception:\n\n{0}.</ColonyManagerRedux.Job.CausedException>
+    <!-- params: {0}: limit -->
+    <ColonyManagerRedux.Job.OverTimeLimit>Managers worked on this job for more than {0} without finishing it, twice in a row, so it has been suspended. If the job just needs more time, raise 'Time limit for working on a job' on the 'Shared' tab of Colony Manager Redux's mod settings, then unsuspend the job. If it goes over a limit that should be more than enough, something may be keeping it from ever finishing: please report that.</ColonyManagerRedux.Job.OverTimeLimit>
+    <ColonyManagerRedux.Job.CopyExceptionToClipboard>Copy to clipboard</ColonyManagerRedux.Job.CopyExceptionToClipboard>
+    <ColonyManagerRedux.Job.ExceptionCopiedToClipboard>Copied to clipboard.</ColonyManagerRedux.Job.ExceptionCopiedToClipboard>
     <ColonyManagerRedux.Threshold>Threshold</ColonyManagerRedux.Threshold>
     <ColonyManagerRedux.Threshold.CheckReachability>Check if targets are reachable</ColonyManagerRedux.Threshold.CheckReachability>
     <ColonyManagerRedux.Threshold.CheckReachability.Tip>Calculate if a path to the target exists (for any pawn) before creating a designation.</ColonyManagerRedux.Threshold.CheckReachability.Tip>
@@ -53,6 +87,8 @@
     <ColonyManagerRedux.Threshold.PathBasedDistance.Tip>If enabled, distances will be calculated based on real paths. If disabled, distances will be calculated 'as the crow flies'. \n\nNOTE: Enabling this option on jobs with a large amount of possible targets may lead to significant lag spikes.</ColonyManagerRedux.Threshold.PathBasedDistance.Tip>
     <ColonyManagerRedux.Threshold.CountAllOnMap>Count all on map</ColonyManagerRedux.Threshold.CountAllOnMap>
     <ColonyManagerRedux.Threshold.CountAllOnMap.Tip>If enabled, counts all items allowed by the threshold filter on the map. If disabled, counts only those in stockpiles and storage buildings.</ColonyManagerRedux.Threshold.CountAllOnMap.Tip>
+    <ColonyManagerRedux.Threshold.CountInstalledBuildings>Count installed buildings</ColonyManagerRedux.Threshold.CountInstalledBuildings>
+    <ColonyManagerRedux.Threshold.CountInstalledBuildings.Tip>If enabled, counts installed buildings allowed by the threshold filter as well as packed ones, wherever they are on the map. If the threshold only counts one stockpile, only those standing in it are counted. If disabled, counts only packed buildings.</ColonyManagerRedux.Threshold.CountInstalledBuildings.Tip>
     <ColonyManagerRedux.Threshold.AllowAnyThreshold>Allow using any item for determining the threshold</ColonyManagerRedux.Threshold.AllowAnyThreshold>
     <ColonyManagerRedux.Threshold.AllowAnyThreshold.Tip>If enabled, any item can be used to determine the threshold, not just those directly relevant to the job.\n\nWarning: Disabling this setting will have the effect of resetting the threshold filter to only include items directly relevant to the job again.</ColonyManagerRedux.Threshold.AllowAnyThreshold.Tip>
     <ColonyManagerRedux.Threshold.AllowAnyThreshold.Warning>&lt;b&gt;WARNING&lt;/b&gt;: If the filtering is on something else than the items relevant to the job itself will almost certainly lead to odd behavior with the job's designation calculations, as the assumed expected resources from designations won't actually affect the threshold count as expected.</ColonyManagerRedux.Threshold.AllowAnyThreshold.Warning>
@@ -64,6 +100,9 @@
     <ColonyManagerRedux.Threshold.NotEqualTo.Tip>The job will be active as long as the count of selected items is not equal to {0}.</ColonyManagerRedux.Threshold.NotEqualTo.Tip>
     <ColonyManagerRedux.Threshold.GreaterThan>Greater than</ColonyManagerRedux.Threshold.GreaterThan>
     <ColonyManagerRedux.Threshold.GreaterThan.Tip>The job will be active as long as the count of selected items is greater than {0}.</ColonyManagerRedux.Threshold.GreaterThan.Tip>
+    <ColonyManagerRedux.Threshold.NoThreshold>No threshold</ColonyManagerRedux.Threshold.NoThreshold>
+    <ColonyManagerRedux.Threshold.NoThreshold.Tip>The job will always be active, no matter how many of the selected items there are, unless it's suspended.</ColonyManagerRedux.Threshold.NoThreshold.Tip>
+    <ColonyManagerRedux.Threshold.NoThreshold.Inline>no threshold</ColonyManagerRedux.Threshold.NoThreshold.Inline>
     <ColonyManagerRedux.SyncFilterAndAllowed>Synchronize threshold</ColonyManagerRedux.SyncFilterAndAllowed>
     <ColonyManagerRedux.AnyStockpile>Any stockpile</ColonyManagerRedux.AnyStockpile>
     <ColonyManagerRedux.InvertArea>Invert area</ColonyManagerRedux.InvertArea>
@@ -78,7 +117,16 @@
     <!-- Thresholds -->
     <ColonyManagerRedux.Thresholds.ThresholdCount>Active if: {0} {1}</ColonyManagerRedux.Thresholds.ThresholdCount>
     <ColonyManagerRedux.Thresholds.ThresholdCountTooltip>Click to open threshold details.\n\nTarget: {1}\nCurrent: {0}</ColonyManagerRedux.Thresholds.ThresholdCountTooltip>
+    <!-- params: {0}: currentCount, {1}: target -->
+    <ColonyManagerRedux.Thresholds.ThresholdCountReadOnlyTooltip>Target: {1}\nCurrent: {0}</ColonyManagerRedux.Thresholds.ThresholdCountReadOnlyTooltip>
     <ColonyManagerRedux.Thresholds.ThresholdCountWithExpected>Active if: {0} {2} (+ {1} expected)</ColonyManagerRedux.Thresholds.ThresholdCountWithExpected>
+    <!-- params: {0}: currentCount -->
+    <ColonyManagerRedux.Thresholds.AlwaysActive>Always active (current: {0})</ColonyManagerRedux.Thresholds.AlwaysActive>
+    <!-- params: {0}: currentCount -->
+    <ColonyManagerRedux.Thresholds.AlwaysActiveTooltip>Click to open threshold details.\n\nTarget: none, the job is always active\nCurrent: {0}</ColonyManagerRedux.Thresholds.AlwaysActiveTooltip>
+    <!-- params: {0}: currentCount, {1}: expectedCount -->
+    <ColonyManagerRedux.Thresholds.AlwaysActiveWithExpected>Always active (current: {0}, + {1} expected)</ColonyManagerRedux.Thresholds.AlwaysActiveWithExpected>
+    <ColonyManagerRedux.Thresholds.CountFailed>Counting failed for the counts marked with a red '?', so they show the last count that worked. See the log for the error.</ColonyManagerRedux.Thresholds.CountFailed>
     <!-- Tab headers -->
     <ColonyManagerRedux.Thresholds.Current>Current</ColonyManagerRedux.Thresholds.Current>
     <ColonyManagerRedux.Thresholds.Available>Available</ColonyManagerRedux.Thresholds.Available>
@@ -87,6 +135,7 @@
     <ColonyManagerRedux.CannotManage.NoJobs>no jobs have been set</ColonyManagerRedux.CannotManage.NoJobs>
     <ColonyManagerRedux.CannotManage.NoActiveJobs>no jobs require updates right now</ColonyManagerRedux.CannotManage.NoActiveJobs>
     <ColonyManagerRedux.CannotManage.AIManager>managers won't do manual managing work when an AI manager is active</ColonyManagerRedux.CannotManage.AIManager>
+    <ColonyManagerRedux.CannotManage.AlreadyBeingManaged>someone else is already doing managing work on this map</ColonyManagerRedux.CannotManage.AlreadyBeingManaged>
     <!-- History chapter labels -->
     <ColonyManagerRedux.History.Stock>stock</ColonyManagerRedux.History.Stock>
     <ColonyManagerRedux.History.Designated>designated</ColonyManagerRedux.History.Designated>
@@ -95,14 +144,18 @@
     <ColonyManagerRedux.History.Production>production</ColonyManagerRedux.History.Production>
     <ColonyManagerRedux.History.Consumption>consumption</ColonyManagerRedux.History.Consumption>
     <ColonyManagerRedux.History.Batteries>batteries</ColonyManagerRedux.History.Batteries>
+    <ColonyManagerRedux.History.SilverBalance>silver balance</ColonyManagerRedux.History.SilverBalance>
     <!-- Extra info labels -->
     <ColonyManagerRedux.Info.Yield>Expected yield:</ColonyManagerRedux.Info.Yield>
     <ColonyManagerRedux.Info.Aggressiveness>Aggressiveness: {0}</ColonyManagerRedux.Info.Aggressiveness>
     <ColonyManagerRedux.Info.Gender.Male>male</ColonyManagerRedux.Info.Gender.Male>
     <ColonyManagerRedux.Info.Gender.Female>female</ColonyManagerRedux.Info.Gender.Female>
+    <ColonyManagerRedux.Info.Stuff>stuff</ColonyManagerRedux.Info.Stuff>
     <ColonyManagerRedux.Info.ChanceToDrop>chance to drop: {0}</ColonyManagerRedux.Info.ChanceToDrop>
     <!-- Shortcuts -->
     <ColonyManagerRedux.Shortcuts.All>All</ColonyManagerRedux.Shortcuts.All>
+    <ColonyManagerRedux.Shortcuts.All.Tip>Toggle all</ColonyManagerRedux.Shortcuts.All.Tip>
+    <ColonyManagerRedux.Shortcuts.Modifiers.Tip>Ctrl+click: allow only these\nShift+click: also allow these\nAlt+click: stop allowing these</ColonyManagerRedux.Shortcuts.Modifiers.Tip>
     <!-- Designations -->
     <ColonyManagerRedux.Designations.CutPlant>cut</ColonyManagerRedux.Designations.CutPlant>
     <ColonyManagerRedux.Designations.HarvestPlant>harvest</ColonyManagerRedux.Designations.HarvestPlant>
@@ -118,6 +171,7 @@
     <ColonyManagerRedux.Logs.NoWorkDone>Job reported it got no work done, and provided no more details</ColonyManagerRedux.Logs.NoWorkDone>
     <ColonyManagerRedux.Logs.CleanDeadDesignations>Removed {0} outdated designations ({1} before / {2} after)</ColonyManagerRedux.Logs.CleanDeadDesignations>
     <ColonyManagerRedux.Logs.CleanAreaDesignations>Removed {0} invalid designations ({1} missing target / {2} outside configured {3} area)</ColonyManagerRedux.Logs.CleanAreaDesignations>
+    <ColonyManagerRedux.Logs.CleanDisallowedDesignations>Removed {0} designations on {1} that are no longer allowed</ColonyManagerRedux.Logs.CleanDisallowedDesignations>
     <ColonyManagerRedux.Logs.AddRelevantGameDesignations>Found and added {0} {1} designations that weren't already being tracked</ColonyManagerRedux.Logs.AddRelevantGameDesignations>
     <ColonyManagerRedux.Logs.CurrentCount>Current count / target before adding new designations: {0} / {1}</ColonyManagerRedux.Logs.CurrentCount>
     <ColonyManagerRedux.Logs.TargetsAlreadySatisfied>Job targets are already expected to be satisfied with its current designations; making no changes</ColonyManagerRedux.Logs.TargetsAlreadySatisfied>
@@ -131,4 +185,16 @@
     <ColonyManagerRedux.Misc.Some>some</ColonyManagerRedux.Misc.Some>
     <ColonyManagerRedux.Misc.All>all</ColonyManagerRedux.Misc.All>
     <ColonyManagerRedux.Misc.NoManagerDatabaseOnShip>Because there is no manager database on the ship, the manager jobs that are associated with the current map will not be brought over to the new map.</ColonyManagerRedux.Misc.NoManagerDatabaseOnShip>
+    <ColonyManagerRedux.Gravship.JobConflictTitle>Manager job conflict</ColonyManagerRedux.Gravship.JobConflictTitle>
+    <ColonyManagerRedux.Gravship.JobConflictText>The gravship that just landed carries {0} manager job(s) of its own, but this map already has {1} manager job(s) configured. Which ones do you want to keep?</ColonyManagerRedux.Gravship.JobConflictText>
+    <ColonyManagerRedux.Gravship.KeepLocalJobs>Keep local jobs</ColonyManagerRedux.Gravship.KeepLocalJobs>
+    <ColonyManagerRedux.Gravship.KeepGravshipJobs>Keep gravship jobs</ColonyManagerRedux.Gravship.KeepGravshipJobs>
+    <ColonyManagerRedux.Gravship.KeepBothJobs>Keep both</ColonyManagerRedux.Gravship.KeepBothJobs>
+    <ColonyManagerRedux.Gravship.ChooseIndividually>Choose individually...</ColonyManagerRedux.Gravship.ChooseIndividually>
+    <ColonyManagerRedux.Gravship.KeptLocalJobsMessage>Keeping local manager jobs only, as per the chosen settings.</ColonyManagerRedux.Gravship.KeptLocalJobsMessage>
+    <ColonyManagerRedux.Gravship.KeptGravshipJobsMessage>Keeping gravship manager jobs only, as per the chosen settings.</ColonyManagerRedux.Gravship.KeptGravshipJobsMessage>
+    <ColonyManagerRedux.Gravship.JobPickerTitle>Choose manager jobs to keep</ColonyManagerRedux.Gravship.JobPickerTitle>
+    <ColonyManagerRedux.Gravship.JobPickerText>Check off which of the map's local manager jobs and which of the gravship's manager jobs to keep. Unchecked jobs will be discarded.</ColonyManagerRedux.Gravship.JobPickerText>
+    <ColonyManagerRedux.Gravship.LocalJobs>Local jobs</ColonyManagerRedux.Gravship.LocalJobs>
+    <ColonyManagerRedux.Gravship.GravshipJobs>Gravship jobs</ColonyManagerRedux.Gravship.GravshipJobs>
 </LanguageData>

@@ -1,6 +1,6 @@
 ﻿// Trigger_PawnKind.cs
 // Copyright Karel Kroeze, 2018-2020
-// Copyright (c) 2024–2025 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 namespace ColonyManagerRedux.Managers;
 
@@ -8,7 +8,6 @@ namespace ColonyManagerRedux.Managers;
 internal sealed class Trigger_PawnKind : Trigger
 {
     private readonly CachedValue<string> _cachedTooltip;
-    private readonly CachedValue<bool> _cachedState = new(false);
 
     public int[] CountTargets;
     public PawnKindDef? pawnKind;
@@ -75,32 +74,9 @@ internal sealed class Trigger_PawnKind : Trigger
         set => base.Job = value;
     }
 
-    public override bool State
-    {
-        get
-        {
-            bool state;
-            if (pawnKind == null)
-            {
-                state = true;
-            }
-            else if (!_cachedState.TryGetValue(out state))
-            {
-                var actualCounts = Utilities_Livestock.AgeSexArray.Select(ageSex =>
-                    pawnKind.GetTame(Job.Manager, ageSex).Count()
-                );
-                state = AllTargetsMet(CountTargets, [.. actualCounts]) && AllTrainingWantedSet();
-                _ = _cachedState.Update(state);
-            }
-
-            return state;
-        }
-    }
-
-    internal static bool AllTargetsMet(
-        IReadOnlyList<int> targets,
-        IReadOnlyList<int> actualCounts
-    ) => targets.Zip(actualCounts, (target, actual) => target == actual).All(matched => matched);
+    // A livestock job has upkeep to do on every run (area restrictions, follow settings, masters,
+    // taming past targets) even when every count target is met, so it never runs out of work.
+    public override bool State => pawnKind != null;
 
     public override string StatusTooltip => _cachedTooltip.Value;
 
@@ -116,17 +92,16 @@ internal sealed class Trigger_PawnKind : Trigger
                 c,
                 t,
                 Job.CullingStrategyAction.CullingRemovesAnimals
-                    ? "ColonyManagerRedux.Livestock.ListEntryAgeAndSexCount".Translate(
+                    ? LanguageData.Livestock.ListEntryAgeAndSexCount.Self(
                         c,
                         t,
                         ageAndSex.GetLabel(true)
                     )
-                    : "ColonyManagerRedux.Livestock.ListEntryAgeAndSexCount.WithCulling".Translate(
+                    : LanguageData.Livestock.ListEntryAgeAndSexCount.WithCulling(
                         c,
                         t,
                         ageAndSex.GetLabel(true),
-                        Job.CullingStrategyAction.GetAlreadyCulledForAgeSex(ageAndSex),
-                        Job.CullingStrategyAction.ActionText
+                        Job.CullingStrategyAction.GetAlreadyCulledForAgeSex(ageAndSex)
                     ),
                 active,
                 GetProgressBarTextureFor(ageAndSex)
@@ -151,17 +126,16 @@ internal sealed class Trigger_PawnKind : Trigger
                 c,
                 t,
                 Job.CullingStrategyAction.CullingRemovesAnimals
-                    ? "ColonyManagerRedux.Livestock.ListEntryAgeAndSexCount".Translate(
+                    ? LanguageData.Livestock.ListEntryAgeAndSexCount.Self(
                         c,
                         t,
                         ageAndSex.GetLabel(true)
                     )
-                    : "ColonyManagerRedux.Livestock.ListEntryAgeAndSexCount.WithCulling".Translate(
+                    : LanguageData.Livestock.ListEntryAgeAndSexCount.WithCulling(
                         c,
                         t,
                         ageAndSex.GetLabel(true),
-                        Job.CullingStrategyAction.GetAlreadyCulledForAgeSex(ageAndSex),
-                        Job.CullingStrategyAction.ActionText
+                        Job.CullingStrategyAction.GetAlreadyCulledForAgeSex(ageAndSex)
                     ),
                 active,
                 GetProgressBarTextureFor(ageAndSex)
@@ -215,48 +189,39 @@ internal sealed class Trigger_PawnKind : Trigger
             return "This job is in an error state because the game could not find the PawnKindDef it expected for this job. "
                 + "The likeliest causes for this is that the PawnKindDef was renamed by a mod, removed from a mod, or that the mod that added it itself was disabled or removed.";
         }
-        var tooltipArgs = new List<NamedArgument> { pawnKind.Named("PAWNKIND") };
-        tooltipArgs.AddRange(
-            Counts
-                .Zip(CountTargets, (c, t) => (c, t))
-                .Zip(
-                    Utilities_Livestock.AgeSexArray,
-                    (v, ageAndSex) =>
-                        new NamedArgument(
-                            Job.CullingStrategyAction.CullingRemovesAnimals
-                                ? "ColonyManagerRedux.Livestock.ListEntryAgeAndSexCount".Translate(
-                                    v.c,
-                                    v.t,
-                                    ageAndSex.GetLabel(true)
-                                )
-                                : "ColonyManagerRedux.Livestock.ListEntryAgeAndSexCount.WithCulling".Translate(
-                                    v.c,
-                                    v.t,
-                                    ageAndSex.GetLabel(true),
-                                    Job.CullingStrategyAction.GetAlreadyCulledForAgeSex(ageAndSex),
-                                    Job.CullingStrategyAction.ActionText
-                                ),
-                            null
-                        )
+        var counts = Counts;
+        TaggedString Entry(AgeAndSex ageAndSex)
+        {
+            var i = (int)ageAndSex;
+            return Job.CullingStrategyAction.CullingRemovesAnimals
+                ? LanguageData.Livestock.ListEntryAgeAndSexCount.Self(
+                    counts[i],
+                    CountTargets[i],
+                    ageAndSex.GetLabel(true)
                 )
-        );
-        tooltipArgs.Add(
-            "ColonyManagerRedux.Livestock.WildCount".Translate(
-                pawnKind.GetWild(Job.Manager).Count()
+                : LanguageData.Livestock.ListEntryAgeAndSexCount.WithCulling(
+                    counts[i],
+                    CountTargets[i],
+                    ageAndSex.GetLabel(true),
+                    Job.CullingStrategyAction.GetAlreadyCulledForAgeSex(ageAndSex)
+                );
+        }
+
+        var adultFemale = Entry(AgeAndSex.AdultFemale);
+        var adultMale = Entry(AgeAndSex.AdultMale);
+        var juvenileFemale = Entry(AgeAndSex.JuvenileFemale);
+        var juvenileMale = Entry(AgeAndSex.JuvenileMale);
+        var wild = LanguageData.Livestock.WildCount(pawnKind.GetWild(Job.Manager).Count());
+        return LanguageData
+            .Livestock.ListEntryTooltip(
+                pawnKind,
+                adultFemale,
+                adultMale,
+                juvenileFemale,
+                juvenileMale,
+                wild
             )
-        );
-        return "ColonyManagerRedux.Livestock.ListEntryTooltip"
-            .Translate(tooltipArgs.ToArray())
             .Resolve()
             .CapitalizeFirst();
-    }
-
-    private bool AllTrainingWantedSet()
-    {
-        // do a dry run of the training assignment (no assignments are set).
-        // this is ridiculously expensive, and should never be called every tick.
-        var data = new ManagerJob_Livestock.LivestockWorkData();
-        Job.PlanTrainingJobs(data).RunImmediatelyToCompletion();
-        return data.TrainingsToSet.Count == 0;
     }
 }

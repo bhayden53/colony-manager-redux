@@ -9,6 +9,7 @@ namespace ColonyManagerRedux;
 internal static class ManagerDefOf
 {
     public static ManagerDef CM_LogsManager;
+    public static ManagerDef CM_TradingManager;
 
     static ManagerDefOf()
     {
@@ -32,6 +33,8 @@ internal static class ManagerJobHistoryChapterDefOf
     public static ManagerJobHistoryChapterDef CM_HistoryProduction;
     public static ManagerJobHistoryChapterDef CM_HistoryConsumption;
     public static ManagerJobHistoryChapterDef CM_HistoryBatteries;
+
+    public static ManagerJobHistoryChapterDef CM_HistorySilverBalance;
 
     static ManagerJobHistoryChapterDefOf()
     {
@@ -107,5 +110,30 @@ internal static class ManagerWorkGiverDefOf
     static ManagerWorkGiverDefOf()
     {
         DefOfHelper.EnsureInitializedInCtor(typeof(ManagerWorkGiverDefOf));
+    }
+}
+
+[DefOf]
+internal static class ManagerDesignationDefOf
+{
+    public static DesignationDef CMR_TradeAnimal;
+
+    [MayRequire("aRandomKiwi.KillForMe")]
+    public static DesignationDef? KFM_Kill;
+
+    static ManagerDesignationDefOf()
+    {
+        DefOfHelper.EnsureInitializedInCtor(typeof(ManagerDesignationDefOf));
+    }
+}
+
+[DefOf]
+internal static class TradingJobDefOf
+{
+    public static JobDef CMR_TradeWithVisitor;
+
+    static TradingJobDefOf()
+    {
+        DefOfHelper.EnsureInitializedInCtor(typeof(TradingJobDefOf));
     }
 }

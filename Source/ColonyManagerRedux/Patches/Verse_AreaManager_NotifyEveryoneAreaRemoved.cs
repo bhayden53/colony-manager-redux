@@ -1,5 +1,5 @@
 // Verse_AreaManager_NotifyEveryoneAreaRemoved.cs
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 namespace ColonyManagerRedux;
 
@@ -14,7 +14,7 @@ internal static class Verse_AreaManager_NotifyEveryoneAreaRemoved
         }
         foreach (var job in Manager.For(area.Map).JobTracker.Jobs)
         {
-            job.Notify_AreaRemoved(area);
+            job.Notify_AreaRemovedInt(area);
         }
     }
 }

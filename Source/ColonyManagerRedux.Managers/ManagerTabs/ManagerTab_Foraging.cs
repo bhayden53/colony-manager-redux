@@ -1,6 +1,6 @@
 ﻿// ManagerTab_Foraging.cs
 // Copyright Karel Kroeze, 2020-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 using System.Text;
 using static ColonyManagerRedux.Constants;
@@ -14,6 +14,8 @@ internal sealed class ManagerTab_Foraging(Manager manager)
     public ManagerJob_Foraging SelectedForagingJob => SelectedJob!;
 
     private const string ForagingOptions = "Foraging.Options";
+
+    private readonly QuickSearchWidget _plantSearch = new();
 
     protected override void DoMainContent(Rect rect)
     {
@@ -53,7 +55,7 @@ internal sealed class ManagerTab_Foraging(Manager manager)
             ref position,
             width,
             DrawThreshold,
-            "ColonyManagerRedux.Threshold".Translate()
+            LanguageData.Threshold.Self
         );
         DrawSection(
             ForagingOptions,
@@ -61,7 +63,7 @@ internal sealed class ManagerTab_Foraging(Manager manager)
             ref position,
             width,
             DrawAreaRestriction,
-            "ColonyManagerRedux.Foraging.ForagingArea".Translate()
+            LanguageData.Foraging.ForagingArea
         );
         DrawSection(ForagingOptions, "MaturePlants", ref position, width, DrawMaturePlants);
         Widgets_Section.EndSectionColumn(ForagingOptions, position);
@@ -72,32 +74,16 @@ internal sealed class ManagerTab_Foraging(Manager manager)
             out position,
             out width
         );
-        var refreshRect = new Rect(
-            position.x + width - SmallIconSize - (2 * Margin),
-            position.y + Margin,
-            SmallIconSize,
-            SmallIconSize
+        var (refresh, toggleLock) = Utilities_TargetList.DrawHeaderButtons(
+            position,
+            width,
+            SelectedForagingJob.PlantsLockedToMap
         );
-        if (Widgets.ButtonImage(refreshRect, Resources.Refresh, Color.grey))
+        if (refresh)
         {
             SelectedForagingJob.RefreshAllPlants();
         }
-
-        var padlockRect = new Rect(
-            refreshRect.x - (SmallIconSize + 1) - (2 * Margin),
-            position.y + Margin,
-            SmallIconSize + 1,
-            SmallIconSize
-        );
-        if (
-            Widgets.ButtonImage(
-                padlockRect,
-                SelectedForagingJob.PlantsLockedToMap
-                    ? Resources.PadlockClosed
-                    : Resources.PadlockOpen,
-                Color.grey
-            )
-        )
+        if (toggleLock)
         {
             SelectedForagingJob.PlantsLockedToMap = !SelectedForagingJob.PlantsLockedToMap;
         }
@@ -106,38 +92,12 @@ internal sealed class ManagerTab_Foraging(Manager manager)
             ref position,
             width,
             DrawPlantShortcuts,
-            "ColonyManagerRedux.Foraging.Plants".Translate()
+            LanguageData.Foraging.Plants
         );
         Widgets_Section.Section(ref position, width, DrawPlantList);
         Widgets_Section.EndSectionColumn("Foraging.Plants", position);
 
-        // do the button
-        if (!SelectedForagingJob.IsManaged)
-        {
-            if (Widgets.ButtonText(buttonRect, "ColonyManagerRedux.Common.Manage".Translate()))
-            {
-                // activate job, add it to the stack
-                SelectedForagingJob.IsManaged = true;
-                Manager.JobTracker.Add(SelectedForagingJob);
-
-                // refresh source list
-                Refresh();
-            }
-        }
-        else
-        {
-            if (Widgets.ButtonText(buttonRect, "ColonyManagerRedux.Common.Delete".Translate()))
-            {
-                // inactivate job, remove from the stack.
-                Manager.JobTracker.Delete(SelectedForagingJob);
-
-                // remove content from UI
-                Selected = MakeNewJob();
-
-                // refresh source list
-                Refresh();
-            }
-        }
+        DrawManageDeleteButton(buttonRect);
     }
 
     public float DrawAreaRestriction(ManagerJob_Foraging job, Vector2 pos, float width) =>
@@ -146,6 +106,7 @@ internal sealed class ManagerTab_Foraging(Manager manager)
             width,
             ref job.ForagingArea,
             ref job.InvertForagingArea,
+            AreaPurpose.Colonists,
             5,
             Manager
         );
@@ -155,8 +116,8 @@ internal sealed class ManagerTab_Foraging(Manager manager)
         var rowRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
         Utilities.DrawToggle(
             rowRect,
-            "ColonyManagerRedux.Foraging.ForceFullyMature".Translate(),
-            "ColonyManagerRedux.Foraging.ForceFullyMature.Tip".Translate(),
+            LanguageData.Foraging.ForceFullyMature.Self,
+            LanguageData.Foraging.ForceFullyMature.Tip,
             ref job.ForceFullyMature
         );
 
@@ -175,7 +136,8 @@ internal sealed class ManagerTab_Foraging(Manager manager)
             (plantDef, allow) => SelectedForagingJob.SetPlantAllowed(plantDef, allow),
             plantDef => plantDef.LabelCap,
             plantDef => new TipSignal(() => GetPlantTooltip(plantDef), plantDef.GetHashCode()),
-            (rect, plantDef) => Widgets.InfoCardButton(rect, plantDef)
+            (rect, plantDef) => Widgets.InfoCardButton(rect, plantDef),
+            search: _plantSearch
         );
     }
 
@@ -197,65 +159,94 @@ internal sealed class ManagerTab_Foraging(Manager manager)
         return sb.ToString();
     }
 
-    private readonly List<ThingDef> _tmpThings = [];
+    internal static bool IsEdible(ThingDef plant) =>
+        plant.plant?.harvestedThingDef is { IsNutritionGivingIngestible: true } harvested
+        && harvested.ingestible.HumanEdible;
 
-    public float DrawPlantShortcuts(Vector2 pos, float width)
+    internal static bool IsNonEdible(ThingDef plant) => !IsEdible(plant);
+
+    internal static bool IsMedicinal(ThingDef plant) =>
+        plant.plant?.harvestedThingDef?.IsMedicine ?? false;
+
+    private static readonly Dictionary<ThingDef, bool> _drugIngredientCache = [];
+
+    internal static bool IsDrugPlant(ThingDef plant)
     {
-        using var _ = new DoOnDispose(_tmpThings.Clear);
-
-        var start = pos;
-
-        // list of keys in allowed trees list (all plans that yield wood in biome, static)
-        var allowedPlants = SelectedForagingJob.AllowedPlants;
-        var allPlants = SelectedForagingJob.AllPlants;
-
-        var rowRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
-
-        DrawShortcutToggle(
-            allPlants,
-            allowedPlants,
-            (p, v) => SelectedForagingJob.SetPlantAllowed(p, v),
-            rowRect,
-            "ColonyManagerRedux.Shortcuts.All",
-            null
-        );
-
-        // toggle edible
-        rowRect.y += ListEntryHeight;
-        _tmpThings.Clear();
-        _tmpThings.AddRange(
-            allPlants.Where(p => p.plant?.harvestedThingDef?.IsNutritionGivingIngestible ?? false)
-        );
-        DrawShortcutToggle(
-            _tmpThings,
-            allowedPlants,
-            (p, v) => SelectedForagingJob.SetPlantAllowed(p, v),
-            rowRect,
-            "ColonyManagerRedux.Foraging.Edible",
-            "ColonyManagerRedux.Foraging.Edible.Tip"
-        );
-
-        // toggle shrooms
-        rowRect.y += ListEntryHeight;
-        _tmpThings.Clear();
-        _tmpThings.AddRange(allPlants.Where(p => p.plant?.cavePlant ?? false));
-        DrawShortcutToggle(
-            _tmpThings,
-            allowedPlants,
-            (p, v) => SelectedForagingJob.SetPlantAllowed(p, v),
-            rowRect,
-            "ColonyManagerRedux.Foraging.Mushrooms",
-            "ColonyManagerRedux.Foraging.Mushrooms.Tip"
-        );
-
-        return rowRect.yMax - start.y;
+        var harvested = plant.plant?.harvestedThingDef;
+        if (harvested == null)
+        {
+            return false;
+        }
+        if (harvested.IsDrug)
+        {
+            return true;
+        }
+        if (!_drugIngredientCache.TryGetValue(harvested, out var isDrugIngredient))
+        {
+            isDrugIngredient = DefDatabase<RecipeDef>.AllDefsListForReading.Any(recipe =>
+                (recipe.products?.Any(product => product.thingDef.IsDrug) ?? false)
+                && recipe.ingredients.Any(ingredient => ingredient.filter.Allows(harvested))
+            );
+            _drugIngredientCache[harvested] = isDrugIngredient;
+        }
+        return isDrugIngredient;
     }
+
+    internal static bool IsTextile(ThingDef plant) =>
+        plant.plant?.harvestedThingDef?.stuffProps?.categories?.Contains(StuffCategoryDefOf.Fabric)
+        ?? false;
+
+    internal static bool IsMushroom(ThingDef plant) => plant.plant?.cavePlant ?? false;
+
+    internal static readonly ShortcutCategory<ThingDef>[] _plantShortcuts =
+    [
+        new(
+            LanguageData.Keys.Foraging.Edible.Self,
+            LanguageData.Keys.Foraging.Edible.Tip,
+            IsEdible
+        ),
+        new(
+            LanguageData.Keys.Foraging.Mushrooms.Self,
+            LanguageData.Keys.Foraging.Mushrooms.Tip,
+            IsMushroom
+        ),
+        new(
+            LanguageData.Keys.Foraging.Medicinal.Self,
+            LanguageData.Keys.Foraging.Medicinal.Tip,
+            IsMedicinal
+        ),
+        new(
+            LanguageData.Keys.Foraging.Drugs.Self,
+            LanguageData.Keys.Foraging.Drugs.Tip,
+            IsDrugPlant
+        ),
+        new(
+            LanguageData.Keys.Foraging.Textile.Self,
+            LanguageData.Keys.Foraging.Textile.Tip,
+            IsTextile
+        ),
+        new(
+            LanguageData.Keys.Foraging.NonEdible.Self,
+            LanguageData.Keys.Foraging.NonEdible.Tip,
+            IsNonEdible
+        ),
+    ];
+
+    public float DrawPlantShortcuts(Vector2 pos, float width) =>
+        DrawShortcutRows(
+            pos,
+            width,
+            SelectedForagingJob.AllPlants,
+            SelectedForagingJob.AllowedPlants,
+            (p, v) => SelectedForagingJob.SetPlantAllowed(p, v),
+            _plantShortcuts
+        );
 
     public float DrawThreshold(ManagerJob_Foraging job, Vector2 pos, float width)
     {
-        var currentCount = job.TriggerThreshold.GetCurrentCount();
+        var currentCount = job.TriggerThreshold.CurrentCountLabel;
         _ = job.CachedCurrentDesignatedCount.DoUpdateIfNeeded();
-        var designatedCount = job.CachedCurrentDesignatedCount.Value;
+        var designatedCount = job.CachedCurrentDesignatedCount.CountLabel();
         var targetLabel = job.TriggerThreshold.TargetLabel;
         var start = pos;
 
@@ -263,16 +254,8 @@ internal sealed class ManagerTab_Foraging(Manager manager)
             ref pos,
             width,
             ListEntryHeight,
-            "ColonyManagerRedux.Foraging.TargetCount".Translate(
-                currentCount,
-                designatedCount,
-                targetLabel
-            ),
-            "ColonyManagerRedux.Foraging.TargetCountTooltip".Translate(
-                currentCount,
-                designatedCount,
-                targetLabel
-            ),
+            LanguageData.Foraging.TargetCount(currentCount, designatedCount, targetLabel),
+            LanguageData.Foraging.TargetCountTooltip(currentCount, designatedCount, targetLabel),
             job.Designations,
             () => job.Sync = Utilities.SyncDirection.FilterToAllowed,
             job.DesignationLabel
@@ -281,16 +264,16 @@ internal sealed class ManagerTab_Foraging(Manager manager)
         Utilities.DrawToggle(
             ref pos,
             width,
-            "ColonyManagerRedux.SyncFilterAndAllowed".Translate(),
-            "ColonyManagerRedux.Foraging.SyncFilterAndAllowed.Tip".Translate(),
+            LanguageData.SyncFilterAndAllowed,
+            LanguageData.Foraging.SyncFilterAndAllowed.Tip,
             ref job.SyncFilterAndAllowed
         );
         Utilities.DrawReachabilityToggle(ref pos, width, ref job.ShouldCheckReachable);
         Utilities.DrawToggle(
             ref pos,
             width,
-            "ColonyManagerRedux.Threshold.PathBasedDistance".Translate(),
-            "ColonyManagerRedux.Threshold.PathBasedDistance.Tip".Translate(),
+            LanguageData.Threshold.PathBasedDistance.Self,
+            LanguageData.Threshold.PathBasedDistance.Tip,
             ref job.UsePathBasedDistance,
             true
         );

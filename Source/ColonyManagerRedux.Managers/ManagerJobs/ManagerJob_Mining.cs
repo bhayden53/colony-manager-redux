@@ -1,6 +1,6 @@
 // ManagerJob_Mining.cs
 // Copyright Karel Kroeze, 2020-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
@@ -11,12 +11,11 @@ namespace ColonyManagerRedux.Managers;
 [HotSwappable]
 [CoroutineSettingsType]
 internal sealed class ManagerJob_Mining
-    : ManagerJob<ManagerSettings_Mining, ManagerJob_Mining.MiningWorkData>,
+    : ManagerJob<ManagerSettings, ManagerDefaultSettings_Mining, ManagerJob_Mining.MiningWorkData>,
         INotifyStoneChunkMined
 {
     // What GatherJobDataCoroutine decided needs to happen; ExecuteJobDataCoroutine applies it.
-    // Gathering only ever decides on one of these paths per run (mirroring the branches that
-    // used to early-return/yield break in the old single-phase TryDoJobCoroutine).
+    // Gathering only ever decides on one of these paths per run.
     internal enum MiningWorkKind
     {
         // Trigger is disabled: clean up all existing designations and stop drilling.
@@ -40,13 +39,20 @@ internal sealed class ManagerJob_Mining
     /// the game) to <see cref="ExecuteJobDataCoroutine"/> (which applies them). No field here
     /// should ever be read as a signal that a change has already happened.
     /// </summary>
-    internal sealed class MiningWorkData
+    /// <remarks>
+    /// It is saved with the game, and executed again from the top after loading, so every execute
+    /// step has to skip what is already applied.
+    /// </remarks>
+    internal sealed class MiningWorkData : IExposable
     {
         public MiningWorkKind Kind;
 
         // Kind == CleanUpAndDisableDrills or AddDesignations
         public bool ShouldEnableDrills;
         public List<(CompFlickable Flickable, ThingDef ResDef)> DrillCandidatesToFlick = [];
+
+        // Kind == ReduceDesignations or AddDesignations
+        public List<Designation> DisallowedDesignationsToRemove = [];
 
         // Kind == ReduceDesignations
         public List<(
@@ -67,11 +73,101 @@ internal sealed class ManagerJob_Mining
 
         // Kind == AddDesignations
         public List<(
-            Thing Target,
+            PlannedTarget Target,
             DesignationDef Def,
             int Amount,
             int CountAfter
         )> DesignationsToAdd = [];
+
+        private List<SavedDrill>? _savedDrills;
+        private List<SavedDesignation>? _savedDisallowedDesignations;
+        private List<SavedDesignation>? _savedMineDesignations;
+        private List<SavedDesignation>? _savedDeconstructDesignations;
+        private List<SavedDesignation>? _savedHaulDesignations;
+        private List<SavedPlannedTarget>? _savedDesignationsToAdd;
+
+        public void ExposeData()
+        {
+            Scribe_Values.Look(ref Kind, "kind");
+            Scribe_Values.Look(ref ShouldEnableDrills, "shouldEnableDrills");
+            Scribe_WorkData.LookPlan(
+                ref DrillCandidatesToFlick,
+                ref _savedDrills,
+                "drillsToFlick",
+                d => SavedDrill.Of(d.Flickable, d.ResDef),
+                s => s.Find()
+            );
+            Scribe_WorkData.LookPlan(
+                ref DisallowedDesignationsToRemove,
+                ref _savedDisallowedDesignations,
+                "disallowedDesignationsToRemove",
+                SavedDesignation.Of,
+                s => s.Find()
+            );
+            LookDesignations(
+                ref MineDesignationsToRemove,
+                ref _savedMineDesignations,
+                "mineDesignationsToRemove"
+            );
+            LookDesignations(
+                ref DeconstructDesignationsToRemove,
+                ref _savedDeconstructDesignations,
+                "deconstructDesignationsToRemove"
+            );
+            LookDesignations(
+                ref HaulDesignationsToRemove,
+                ref _savedHaulDesignations,
+                "haulDesignationsToRemove"
+            );
+            Scribe_WorkData.LookPlan(
+                ref DesignationsToAdd,
+                ref _savedDesignationsToAdd,
+                "designationsToAdd",
+                d => SavedPlannedTarget.Of(d.Target, d.Def, d.Amount, d.CountAfter),
+                s =>
+                    s.Target is { } target && s.Def is { } def
+                        ? (target, def, s.Yield, s.CountAfter)
+                        : null
+            );
+        }
+
+        private static void LookDesignations(
+            ref List<(Designation Designation, int Yield, int CountAfter)> plan,
+            ref List<SavedDesignation>? saved,
+            string label
+        ) =>
+            Scribe_WorkData.LookPlan(
+                ref plan,
+                ref saved,
+                label,
+                d => SavedDesignation.Of(d.Designation, d.Yield, d.CountAfter),
+                s => s.Find() is { } designation ? (designation, s.Yield, s.CountAfter) : null
+            );
+    }
+
+    /// <summary>A deep drill planned to be flicked, in the form it is saved in.</summary>
+    internal sealed class SavedDrill : IExposable
+    {
+        private Thing? _drill;
+        private ThingDef? _resource;
+
+        /// <summary>The saved form of a drill, or null if it is no longer on a map.</summary>
+        public static SavedDrill? Of(CompFlickable flickable, ThingDef resource) =>
+            flickable.parent.Spawned
+                ? new() { _drill = flickable.parent, _resource = resource }
+                : null;
+
+        /// <summary>The drill and its resource, or null if either is gone.</summary>
+        public (CompFlickable Flickable, ThingDef ResDef)? Find() =>
+            _resource != null && _drill?.TryGetComp<CompFlickable>() is { } flickable
+                ? (flickable, _resource)
+                : null;
+
+        public void ExposeData()
+        {
+            Scribe_References.Look(ref _drill, "drill");
+            Scribe_Defs.Look(ref _resource, "resource");
+        }
     }
 
     [CoroutineSettingsType]
@@ -101,22 +197,22 @@ internal sealed class ManagerJob_Mining
             {
                 yield return managerJob
                     .TriggerThreshold.GetCurrentCountCoroutine(count)
-                    .ResumeWhenOtherCoroutineIsCompleted();
+                    .ResumeWhenOtherCoroutineSucceeds();
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
             }
             else if (chapterDef == ManagerJobHistoryChapterDefOf.CM_HistoryDesignated)
             {
                 yield return managerJob
-                    .DesignatedCachedValue.DoUpdateIfNeeded(force: true)
-                    .ResumeWhenOtherCoroutineIsCompleted();
+                    .DesignatedCachedValue.ForceUpdate()
+                    .ResumeWhenOtherCoroutineSucceeds();
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
                 count.Value = managerJob.DesignatedCachedValue.Value;
             }
             else if (chapterDef == ManagerJobHistoryChapterDefOf.CM_HistoryChunks)
             {
                 yield return managerJob
-                    .ChunksCachedValue.DoUpdateIfNeeded(force: true)
-                    .ResumeWhenOtherCoroutineIsCompleted();
+                    .ChunksCachedValue.ForceUpdate()
+                    .ResumeWhenOtherCoroutineSucceeds();
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
                 count.Value = managerJob.ChunksCachedValue.Value;
             }
@@ -135,7 +231,7 @@ internal sealed class ManagerJob_Mining
         {
             target.Value =
                 chapterDef == ManagerJobHistoryChapterDefOf.CM_HistoryStock
-                    ? managerJob.TriggerThreshold.TargetCount
+                    ? managerJob.TriggerThreshold.EffectiveTargetCount
                     : 0;
             yield break;
         }
@@ -152,7 +248,8 @@ internal sealed class ManagerJob_Mining
 
     internal MultiTickCachedValue<int> ChunksCachedValue { get; }
     private readonly CachedValue<ChunkProcessingKind> _chunkProductKindCachedValue = new(
-        ChunkProcessingKind.Neither
+        ChunkProcessingKind.Neither,
+        updated: false
     );
 
     internal MultiTickCachedValue<int> DesignatedCachedValue { get; }
@@ -167,6 +264,10 @@ internal sealed class ManagerJob_Mining
             return ChunksCachedValue.Value + DesignatedCachedValue.Value;
         }
     }
+
+    /// <inheritdoc/>
+    public override bool ExpectedAdditionalCountFailed =>
+        ChunksCachedValue.IsFailed || DesignatedCachedValue.IsFailed;
 
     public HashSet<ThingDef> AllowedBuildings = [];
 
@@ -192,8 +293,13 @@ internal sealed class ManagerJob_Mining
     public bool CheckRoofSupport = true;
     public bool CheckRoofSupportAdvanced;
     public bool CheckRoomDivision = true;
+    public bool CountChunkProducts = true;
     public bool HaulMapChunks = true;
     public bool HaulMinedChunks = true;
+
+    // Hauling chunks can't help meet the threshold when their products aren't counted.
+    internal bool ShouldHaulMapChunks => CountChunkProducts && HaulMapChunks;
+    internal bool ShouldHaulMinedChunks => CountChunkProducts && HaulMinedChunks;
     private bool _deconstructBuildings;
     public bool DeconstructAncientDangerWhenFogged;
     public Area? MiningArea;
@@ -211,7 +317,7 @@ internal sealed class ManagerJob_Mining
             if (_mineralsLockedToMap != value)
             {
                 _mineralsLockedToMap = value;
-                AllMinerals = null; // reset cached minerals
+                RefreshAllBuildingsAndMinerals();
             }
         }
     }
@@ -227,7 +333,7 @@ internal sealed class ManagerJob_Mining
             if (_buildingsLockedToMap != value)
             {
                 _buildingsLockedToMap = value;
-                AllDeconstructibleBuildings = null; // reset cached buildings
+                RefreshAllBuildingsAndMinerals();
             }
         }
     }
@@ -303,25 +409,34 @@ internal sealed class ManagerJob_Mining
         TriggerThreshold.SettingsChanged = Notify_ThresholdFilterChanged;
     }
 
+    internal static readonly DefaultSeeds<
+        ManagerDefaultSettings_Mining,
+        ManagerJob_Mining
+    > DefaultSeeds = new DefaultSeeds<ManagerDefaultSettings_Mining, ManagerJob_Mining>()
+        .Seed(s => s.DefaultSyncFilterAndAllowed, (j, v) => j.SyncFilterAndAllowed = v)
+        .Seed(s => s.DefaultAllowMining, (j, v) => j.AllowMining = v)
+        .Seed(s => s.DefaultTakeOwnershipOfMiningJobs, (j, v) => j.TakeOwnershipOfMiningJobs = v)
+        .Seed(s => s.DefaultControlDeepDrills, (j, v) => j.ControlDeepDrills = v)
+        .Seed(s => s.DefaultCountChunkProducts, (j, v) => j.CountChunkProducts = v)
+        .Seed(s => s.DefaultHaulMapChunks, (j, v) => j.HaulMapChunks = v)
+        .Seed(s => s.DefaultHaulMinedChunks, (j, v) => j.HaulMinedChunks = v)
+        .Seed(s => s.DefaultDeconstructBuildings, (j, v) => j.DeconstructBuildings = v)
+        .Seed(
+            s => s.DefaultDeconstructAncientDangerWhenFogged,
+            (j, v) => j.DeconstructAncientDangerWhenFogged = v
+        )
+        .Seed(s => s.DefaultCheckRoofSupport, (j, v) => j.CheckRoofSupport = v)
+        .Seed(s => s.DefaultCheckRoofSupportAdvanced, (j, v) => j.CheckRoofSupportAdvanced = v)
+        .Seed(s => s.DefaultCheckRoomDivision, (j, v) => j.CheckRoomDivision = v)
+        .Seed(s => s.DefaultMineThickRoofs, (j, v) => j.MineThickRoofs = v)
+        .Seed(s => s.DefaultTaskPriorityOrder, (j, v) => j.TaskPriorityOrder = [.. v]);
+
     public override void PostMake()
     {
-        var miningSettings = ManagerSettings;
+        var miningSettings = ManagerDefaultSettings;
         if (miningSettings != null)
         {
-            SyncFilterAndAllowed = miningSettings.DefaultSyncFilterAndAllowed;
-            AllowMining = miningSettings.DefaultAllowMining;
-            TakeOwnershipOfMiningJobs = miningSettings.DefaultTakeOwnershipOfMiningJobs;
-            ControlDeepDrills = miningSettings.DefaultControlDeepDrills;
-            HaulMapChunks = miningSettings.DefaultHaulMapChunks;
-            HaulMinedChunks = miningSettings.DefaultHaulMinedChunks;
-            DeconstructBuildings = miningSettings.DefaultDeconstructBuildings;
-            DeconstructAncientDangerWhenFogged =
-                miningSettings.DefaultDeconstructAncientDangerWhenFogged;
-            CheckRoofSupport = miningSettings.DefaultCheckRoofSupport;
-            CheckRoofSupportAdvanced = miningSettings.DefaultCheckRoofSupportAdvanced;
-            CheckRoomDivision = miningSettings.DefaultCheckRoomDivision;
-            MineThickRoofs = miningSettings.DefaultMineThickRoofs;
-            TaskPriorityOrder = miningSettings.DefaultTaskPriorityOrder;
+            DefaultSeeds.Apply(this, miningSettings);
         }
     }
 
@@ -332,6 +447,14 @@ internal sealed class ManagerJob_Mining
         _ = AllowedMinerals.RemoveWhere(m => !AllMinerals.Contains(m));
         _ = AllowedBuildings.RemoveWhere(b => !AllDeconstructibleBuildings.Contains(b));
     }
+
+    // _mineralsLockedToMap/_buildingsLockedToMap are loaded directly into their backing
+    // fields, bypassing the property setters that would otherwise invalidate the
+    // AllMinerals/AllDeconstructibleBuildings caches. LoadingVars is the only mode in which
+    // those fields' values can change, so it's the only mode in which the caches need
+    // resetting.
+    internal static bool ShouldResetLockedToMapCaches(LoadSaveMode mode) =>
+        mode == LoadSaveMode.LoadingVars;
 
     public List<Designation> Designations => [.. _designations];
 
@@ -344,7 +467,11 @@ internal sealed class ManagerJob_Mining
 
     public static bool IsDesignatedForRemoval(Building building, Map map) =>
         IsDesignatedForRemoval(
-            map.designationManager.DesignationOn(building)?.def,
+            // Mine designations are indexed by cell, so DesignationOn doesn't find them.
+            (
+                map.designationManager.DesignationAt(building.Position, DesignationDefOf.Mine)
+                ?? map.designationManager.DesignationOn(building)
+            )?.def,
             DesignationDefOf.Mine,
             DesignationDefOf.Deconstruct
         );
@@ -360,49 +487,22 @@ internal sealed class ManagerJob_Mining
         DesignationDef deconstruct
     ) => designationOn != null && (designationOn == mine || designationOn == deconstruct);
 
-    // Roof-support status rarely changes tick-to-tick (it only changes when
-    // roof-holding buildings are built, destroyed, or (de)designated nearby),
-    // but this is called per candidate mineable/deconstructible target on every
-    // mining job planning pass. A short-lived, per-(position, support) TTL cache
-    // avoids re-walking up to RoofSupportRadialCellsCount neighboring cells per
-    // candidate per pass, mirroring the room-divider TTL cache above rather than
-    // a fully invalidation-tracked grid.
+    // This is called per candidate mineable/deconstructible target on every mining job
+    // planning pass. A short-lived, per-(position, support) TTL cache avoids re-walking up to
+    // RoofSupportRadialCellsCount neighboring cells per candidate per pass. It holds the cell
+    // of another building that keeps the roof up, or IntVec3.Invalid if there is none. That
+    // building is checked again on every use, so an outdated answer can only spare a target.
     private const int RoofSupportCacheTicks = 2000;
     private readonly Dictionary<
         (IntVec3 Position, IntVec3 Support),
-        CachedValue<bool>
+        CachedValue<IntVec3>
     > _roofSupportCache = [];
 
-    private bool WouldCollapseIfSupportDestroyed(IntVec3 position, IntVec3 support, Map map)
-    {
-        var key = (position, support);
-        if (
-            _roofSupportCache.TryGetValue(key, out var cachedValue)
-            && cachedValue.TryGetValue(out var cached)
-        )
-        {
-            return cached;
-        }
-
-        var result = ComputeWouldCollapseIfSupportDestroyed(position, support, map);
-
-        if (cachedValue != null)
-        {
-            _ = cachedValue.Update(result);
-        }
-        else
-        {
-            _roofSupportCache.Add(key, new CachedValue<bool>(result, RoofSupportCacheTicks));
-        }
-
-        return result;
-    }
-
-    // largely copypasta from RoofCollapseUtility.WithinRangeOfRoofHolder
-    private static bool ComputeWouldCollapseIfSupportDestroyed(
+    private bool WouldCollapseIfSupportDestroyed(
         IntVec3 position,
         IntVec3 support,
-        Map map
+        Map map,
+        HashSet<Thing>? plannedRemovals = null
     )
     {
         if (!position.InBounds(map) || !position.Roofed(map))
@@ -410,53 +510,135 @@ internal sealed class ManagerJob_Mining
             return false;
         }
 
-        // cell indexes and buildings on map indexed by cellIndex
-        var cellIndices = map.cellIndices;
-        var innerArray = map.edificeGrid.InnerArray;
-
-        for (var i = 0; i < RoofCollapseUtility.RoofSupportRadialCellsCount; i++)
+        var key = (position, support);
+        if (
+            _roofSupportCache.TryGetValue(key, out var cachedValue)
+            && cachedValue.TryGetValue(out var cachedHolder)
+        )
         {
-            var candidate = position + GenRadial.RadialPattern[i];
-            if (candidate != support && candidate.InBounds(map))
+            if (!cachedHolder.IsValid)
             {
-                var building = innerArray[cellIndices.CellToIndex(candidate)];
+                return true;
+            }
+            if (KeepsRoofUpWithout(support, cachedHolder, map, plannedRemovals))
+            {
+                return false;
+            }
+        }
+
+        var holder = FindOtherRoofHolder(position, support, map, plannedRemovals);
+        if (!holder.IsValid && plannedRemovals is { Count: > 0 })
+        {
+            // Only true as long as the plan is, so it isn't cached.
+            return true;
+        }
+
+        if (cachedValue != null)
+        {
+            _ = cachedValue.Update(holder);
+        }
+        else
+        {
+            _roofSupportCache.Add(
+                key,
+                new CachedValue<IntVec3>(holder, updated: true, RoofSupportCacheTicks)
+            );
+        }
+
+        return !holder.IsValid;
+    }
+
+    /// <summary>
+    /// Whether the building at <paramref name="candidate"/> holds up roofs, isn't about to be
+    /// removed, and isn't the building at <paramref name="support"/>.
+    /// </summary>
+    private static bool KeepsRoofUpWithout(
+        IntVec3 support,
+        IntVec3 candidate,
+        Map map,
+        HashSet<Thing>? plannedRemovals
+    ) =>
+        candidate.InBounds(map)
+        && map.edificeGrid[candidate] is { } building
+        && building.def.holdsRoof
+        && building != map.edificeGrid[support]
+        && plannedRemovals?.Contains(building) != true
+        && !IsDesignatedForRemoval(building, map);
+
+    /// <summary>
+    /// The cell of a building other than the one at <paramref name="support"/> that keeps up the
+    /// roof over <paramref name="position"/>, or <see cref="IntVec3.Invalid"/> if there is none.
+    /// </summary>
+    // largely copypasta from RoofCollapseUtility.WithinRangeOfRoofHolder
+    private static IntVec3 FindOtherRoofHolder(
+        IntVec3 position,
+        IntVec3 support,
+        Map map,
+        HashSet<Thing>? plannedRemovals
+    )
+    {
+        var holder = IntVec3.Invalid;
+        var collapses = WouldCollapse(
+            roofed: true,
+            Enumerable
+                .Range(0, RoofCollapseUtility.RoofSupportRadialCellsCount)
+                .Select(i => position + GenRadial.RadialPattern[i]),
+            support,
+            candidate =>
+            {
+#if DEBUG
+                if (candidate.InBounds(map))
+                {
+                    map.debugDrawer.FlashCell(
+                        candidate,
+                        DebugSolidColorMats.MaterialOf(new Color(0f, 0f, 1f, .1f)),
+                        ".",
+                        500
+                    );
+                }
+#endif
+                if (!KeepsRoofUpWithout(support, candidate, map, plannedRemovals))
+                {
+                    return false;
+                }
+
+                holder = candidate;
 #if DEBUG
                 map.debugDrawer.FlashCell(
                     candidate,
-                    DebugSolidColorMats.MaterialOf(new Color(0f, 0f, 1f, .1f)),
-                    ".",
+                    DebugSolidColorMats.MaterialOf(new Color(0f, 1f, 0f, .1f)),
+                    "!",
+                    500
+                );
+                map.debugDrawer.FlashCell(
+                    position,
+                    DebugSolidColorMats.MaterialOf(new Color(0f, 1f, 0f, .1f)),
+                    "V",
                     500
                 );
 #endif
-                if (
-                    building != null
-                    && building.def.holdsRoof
-                    && !IsDesignatedForRemoval(building, map)
-                )
-                {
-#if DEBUG
-                    map.debugDrawer.FlashCell(
-                        candidate,
-                        DebugSolidColorMats.MaterialOf(new Color(0f, 1f, 0f, .1f)),
-                        "!",
-                        500
-                    );
-                    map.debugDrawer.FlashCell(
-                        position,
-                        DebugSolidColorMats.MaterialOf(new Color(0f, 1f, 0f, .1f)),
-                        "V",
-                        500
-                    );
-#endif
-                    return false;
-                }
+                return true;
             }
-        }
+        );
 #if DEBUG
-        map.debugDrawer.FlashCell(position, DebugSolidColorMats.MaterialOf(Color.red), "X");
+        if (collapses)
+        {
+            map.debugDrawer.FlashCell(position, DebugSolidColorMats.MaterialOf(Color.red), "X");
+        }
 #endif
-        return true;
+        return collapses ? IntVec3.Invalid : holder;
     }
+
+    /// <summary>
+    /// A roofed cell collapses when no cell in <paramref name="neighbours"/> other than
+    /// <paramref name="support"/> keeps the roof up; an unroofed cell never does.
+    /// </summary>
+    internal static bool WouldCollapse(
+        bool roofed,
+        IEnumerable<IntVec3> neighbours,
+        IntVec3 support,
+        Func<IntVec3, bool> keepsRoofUp
+    ) => roofed && !neighbours.Any(candidate => candidate != support && keepsRoofUp(candidate));
 
     private void AddDesignation(Thing target, DesignationDef designationDef) =>
         AddDesignation(new Designation(target, designationDef));
@@ -525,7 +707,9 @@ internal sealed class ManagerJob_Mining
                 .map.designationManager.SpawnedDesignationsOfDef(DesignationDefOf.Haul)
                 .Except(_designations)
                 .Where(des =>
-                    des.target.HasThing && des.target.Thing.def.GetChunkProducts().Any(Counted)
+                    CountChunkProducts
+                    && des.target.HasThing
+                    && des.target.Thing.def.GetChunkProducts().Any(Counted)
                 )
         )
         {
@@ -536,7 +720,7 @@ internal sealed class ManagerJob_Mining
         if (addedMineCount > 0 || addedDeconstructCount > 0 || addedHaulCount > 0)
         {
             jobLog?.AddDetail(
-                "ColonyManagerRedux.Mining.Logs.AddRelevantGameDesignations".Translate(
+                LanguageData.Mining.Logs.AddRelevantGameDesignations(
                     addedMineCount,
                     addedDeconstructCount,
                     addedHaulCount
@@ -573,7 +757,7 @@ internal sealed class ManagerJob_Mining
         if (originalCount != newCount)
         {
             jobLog?.AddDetail(
-                "ColonyManagerRedux.Logs.CleanJobCompletedDesignations".Translate(
+                LanguageData.Logs.CleanJobCompletedDesignations(
                     originalCount - newCount,
                     originalCount,
                     newCount
@@ -604,7 +788,7 @@ internal sealed class ManagerJob_Mining
             var buildingCounts = GetCountsInBuilding(building);
             if (buildingCounts.Count > 1)
             {
-                return "ColonyManagerRedux.Job.DesignationLabelMulti".Translate(
+                return LanguageData.Job.DesignationLabelMulti(
                     building.LabelCap,
                     Distance(building, Manager.map.GetBaseCenter())
                         .ToString("F0", CultureInfo.InvariantCulture),
@@ -614,7 +798,7 @@ internal sealed class ManagerJob_Mining
             else
             {
                 var buildingCount = buildingCounts[0];
-                return "ColonyManagerRedux.Job.DesignationLabel".Translate(
+                return LanguageData.Job.DesignationLabel(
                     building.LabelCap,
                     Distance(building, Manager.map.GetBaseCenter())
                         .ToString("F0", CultureInfo.InvariantCulture),
@@ -627,7 +811,7 @@ internal sealed class ManagerJob_Mining
         if (designation.def == DesignationDefOf.Mine)
         {
             var mineable = designation.target.Cell.GetFirstMineable(Manager.map);
-            return "ColonyManagerRedux.Job.DesignationLabel".Translate(
+            return LanguageData.Job.DesignationLabel(
                 mineable.LabelCap,
                 Distance(mineable, Manager.map.GetBaseCenter())
                     .ToString("F0", CultureInfo.InvariantCulture),
@@ -639,7 +823,7 @@ internal sealed class ManagerJob_Mining
         if (designation.def == DesignationDefOf.Haul && designation.target.HasThing)
         {
             var thing = designation.target.Thing;
-            return "ColonyManagerRedux.Job.DesignationLabel".Translate(
+            return LanguageData.Job.DesignationLabel(
                 thing.LabelCap,
                 Distance(thing, Manager.map.GetBaseCenter())
                     .ToString("F0", CultureInfo.InvariantCulture),
@@ -669,7 +853,18 @@ internal sealed class ManagerJob_Mining
             "buildingsLockedToMap",
             ColonyManagerReduxMod.Settings.NewJobsShouldBeResourceLocked
         );
+        if (ShouldResetLockedToMapCaches(Scribe.mode))
+        {
+            // _mineralsLockedToMap/_buildingsLockedToMap were just loaded directly into
+            // their backing fields above, bypassing the property setters that invalidate
+            // these caches. The constructor already populated them using the pre-load
+            // default lock state, so they must be reset here to pick up the loaded values
+            // before ConfigureThresholdTriggerParentFilter() reads them during PostLoadInit.
+            AllMinerals = null;
+            AllDeconstructibleBuildings = null;
+        }
         Scribe_Values.Look(ref SyncFilterAndAllowed, "syncFilterAndAllowed", true);
+        Scribe_Values.Look(ref CountChunkProducts, "countChunkProducts", true);
         Scribe_Values.Look(ref HaulMapChunks, "haulMapChunks", true);
         Scribe_Values.Look(ref HaulMinedChunks, "haulMinedChunks", true);
         Scribe_Values.Look(ref _deconstructBuildings, "deconstructBuildings", false);
@@ -712,22 +907,20 @@ internal sealed class ManagerJob_Mining
             TriggerThreshold.AllowAnyThresholdChanged = ConfigureThresholdTriggerParentFilter;
 
             TaskPriorityOrder = Utilities_Mining.EnsureAllEnumValuesPresent(
-                TaskPriorityOrder ?? ManagerSettings.DefaultTaskPriorityOrder,
-                [.. Enum.GetValues(typeof(Task)).Cast<Task>()]
+                TaskPriorityOrder ?? [.. ManagerDefaultSettings.DefaultTaskPriorityOrder],
+                [.. Enum.GetValues<Task>()]
             );
         }
     }
 
-    private static readonly List<ThingDefCountClass> _tmpBuildingCounts = [];
-
     public static List<ThingDefCountClass> GetCountsInBuilding(Building? building)
     {
-        _tmpBuildingCounts.Clear();
+        List<ThingDefCountClass> buildingCounts = [];
 
         var def = building?.def;
         if (def == null || building == null)
         {
-            return _tmpBuildingCounts;
+            return buildingCounts;
         }
 
         foreach (var item in def.CostListAdjusted(building.Stuff, false))
@@ -740,11 +933,11 @@ internal sealed class ManagerJob_Mining
 
             if (item2.count != 0)
             {
-                _tmpBuildingCounts.Add(item2);
+                buildingCounts.Add(item2);
             }
         }
 
-        return _tmpBuildingCounts;
+        return buildingCounts;
     }
 
     internal static int ClampScaledCount(int roundedScaledCount, int originalCount) =>
@@ -771,7 +964,8 @@ internal sealed class ManagerJob_Mining
     public int GetCountInChunk(Thing chunk) => GetCountInChunk(chunk.def);
 
     public int GetCountInChunk(ThingDef chunk) =>
-        chunk.butcherProducts.NullOrEmpty() && chunk.smeltProducts.NullOrEmpty()
+        !CountChunkProducts
+        || (chunk.butcherProducts.NullOrEmpty() && chunk.smeltProducts.NullOrEmpty())
             ? 0
             : chunk.GetChunkProducts().Where(Counted).Sum(tc => tc.count);
 
@@ -879,6 +1073,11 @@ internal sealed class ManagerJob_Mining
             }
 
             var des = _designations[i];
+
+            if (IsDisallowedDesignation(des))
+            {
+                continue;
+            }
 
             if (des.def == DesignationDefOf.Deconstruct)
             {
@@ -1002,30 +1201,52 @@ internal sealed class ManagerJob_Mining
         }
     }
 
-    public bool IsARoofSupport_Advanced(Building building)
+    public bool IsARoofSupport_Advanced(Building building) =>
+        IsARoofSupport_Advanced(building, null);
+
+    /// <summary>
+    /// Whether a roof would collapse without <paramref name="building"/>, once everything
+    /// designated for removal and everything in <paramref name="plannedRemovals"/> is gone.
+    /// </summary>
+    private bool IsARoofSupport_Advanced(Building building, HashSet<Thing>? plannedRemovals)
     {
-        if (!CheckRoofSupport || !CheckRoofSupportAdvanced)
+        if (!CheckRoofSupport || !CheckRoofSupportAdvanced || !building.def.holdsRoof)
         {
             return false;
         }
 
-        // check if any cell in roofing range would collapse if this cell were to be removed
-        for (var i = RoofCollapseUtility.RoofSupportRadialCellsCount - 1; i >= 0; i--)
+        // check if any cell in roofing range would collapse if this building were to be removed
+        foreach (var cell in building.OccupiedRect())
         {
-            if (
-                WouldCollapseIfSupportDestroyed(
-                    GenRadial.RadialPattern[i] + building.Position,
-                    building.Position,
-                    Manager.map
-                )
-            )
+            for (var i = RoofCollapseUtility.RoofSupportRadialCellsCount - 1; i >= 0; i--)
             {
-                return true;
+                if (
+                    WouldCollapseIfSupportDestroyed(
+                        GenRadial.RadialPattern[i] + cell,
+                        building.Position,
+                        Manager.map,
+                        plannedRemovals
+                    )
+                )
+                {
+                    return true;
+                }
             }
         }
 
         return false;
     }
+
+    /// <summary>The things that <paramref name="data"/> plans to mine or deconstruct.</summary>
+    private static HashSet<Thing> PlannedRemovals(MiningWorkData data) =>
+        [
+            .. data
+                .DesignationsToAdd.Where(d =>
+                    d.Def == DesignationDefOf.Mine || d.Def == DesignationDefOf.Deconstruct
+                )
+                .Select(d => d.Target.Thing)
+                .OfType<Thing>(),
+        ];
 
     public bool IsARoofSupport_Basic(Building building)
     {
@@ -1077,7 +1298,10 @@ internal sealed class ManagerJob_Mining
         }
         else
         {
-            _roomDividerCache.Add(position, new CachedValue<bool>(result, RoomDividerCacheTicks));
+            _roomDividerCache.Add(
+                position,
+                new CachedValue<bool>(result, updated: true, RoomDividerCacheTicks)
+            );
         }
 
         return result;
@@ -1101,19 +1325,37 @@ internal sealed class ManagerJob_Mining
         }
 
         // check if any adjacent region is more than x regions from any other region
-        for (var i = 0; i < adjacent.Length; i++)
-        {
-            for (var j = i + 1; j < adjacent.Length; j++)
-            {
-                var path = Manager.map.pathFinder.FindPathCmr(
-                    adjacent[i],
-                    adjacent[j],
-                    TraverseParms.For(TraverseMode.NoPassClosedDoors, Danger.Some)
-                );
-                var cost = path.TotalCost;
-                path.ReleaseToPool();
+        return AnyPairFarApart(adjacent, (a, b) => RoomDividerPathCost(Manager.map, a, b));
+    }
 
-                if (cost > MaxPathCost)
+    /// <summary>
+    /// The cost of walking from <paramref name="a"/> to <paramref name="b"/> without opening
+    /// closed doors, or <see cref="float.PositiveInfinity"/> when no such path exists.
+    /// </summary>
+    internal static float RoomDividerPathCost(Map map, IntVec3 a, IntVec3 b)
+    {
+        var path = map.pathFinder.FindPathCmr(
+            a,
+            b,
+            TraverseParms.For(TraverseMode.NoPassClosedDoors, Danger.Some)
+        );
+        var cost = path.Found ? path.TotalCost : float.PositiveInfinity;
+        path.ReleaseToPool();
+        return cost;
+    }
+
+    /// <summary>
+    /// Whether any two of <paramref name="cells"/> are more than <see cref="MaxPathCost"/> apart
+    /// according to <paramref name="pathCost"/>: a target between two such cells splits the area
+    /// even when they share a room.
+    /// </summary>
+    internal static bool AnyPairFarApart<T>(IReadOnlyList<T> cells, Func<T, T, float> pathCost)
+    {
+        for (var i = 0; i < cells.Count; i++)
+        {
+            for (var j = i + 1; j < cells.Count; j++)
+            {
+                if (pathCost(cells[i], cells[j]) > MaxPathCost)
                 {
                     return true;
                 }
@@ -1124,7 +1366,14 @@ internal sealed class ManagerJob_Mining
     }
 
     public bool IsAllowedToMineRoofAt(Thing target) =>
-        MineThickRoofs || (!target.Map.roofGrid.RoofAt(target.Position)?.isThickRoof ?? true);
+        IsAllowedToMineRoof(
+            MineThickRoofs,
+            target.Map.roofGrid.RoofAt(target.Position)?.isThickRoof
+        );
+
+    // A null roofIsThick means there is no roof.
+    internal static bool IsAllowedToMineRoof(bool mineThickRoofs, bool? roofIsThick) =>
+        mineThickRoofs || roofIsThick != true;
 
     public bool IsInAllowedArea(Thing target) =>
         Utilities.IsInAllowedArea(MiningArea, target.Position, InvertMiningArea);
@@ -1137,6 +1386,15 @@ internal sealed class ManagerJob_Mining
             .Any(tc => TriggerThreshold.ThresholdFilter.Allows(tc.thingDef));
 
     public bool IsRelevantMiningTarget(Mineable target) => GetCountInMineral(target) > 0;
+
+    /// <summary>Whether a chunk can be designated for hauling to help meet the threshold.</summary>
+    private bool IsValidHaulTarget(Thing target) =>
+        target.def.IsChunk()
+        && !target.IsInAnyStorage()
+        && !target.IsForbidden(Faction.OfPlayer)
+        && !Manager.map.reservationManager.IsReserved(target)
+        && Manager.map.designationManager.DesignationOn(target) == null
+        && GetCountInChunk(target) > 0;
 
     public bool IsValidDeconstructionTarget(Building target, bool includeDesignated = false)
     {
@@ -1176,6 +1434,18 @@ internal sealed class ManagerJob_Mining
         && target.IsValid
         && target.Thing is Building building
         && IsValidDeconstructionTarget(building, includeDesignated);
+
+    private bool IsDisallowedDesignation(Designation des) =>
+        des.def == DesignationDefOf.Mine
+            ? des.target.IsValid
+                && des.target.Cell.GetFirstThing<Mineable>(Manager.map) is Mineable mineable
+                && !AllowedMineral(mineable.def)
+            : des.def == DesignationDefOf.Deconstruct
+                && des.target.Thing is Building building
+                && !AllowedBuilding(building.def);
+
+    private int KeptDesignationCount(MiningWorkData data) =>
+        _designations.Count - data.DisallowedDesignationsToRemove.Count;
 
     public bool IsValidMiningTarget(LocalTargetInfo target, bool includeDesignated = false) =>
         target.IsValid
@@ -1289,6 +1559,51 @@ internal sealed class ManagerJob_Mining
         }
     }
 
+    internal enum InactivePhase
+    {
+        /// <summary>The job has just completed and needs cleaning up.</summary>
+        Complete,
+
+        /// <summary>The job was already completed but deep drills still need checking.</summary>
+        RecheckDrills,
+
+        /// <summary>Nothing to do.</summary>
+        Nothing,
+    }
+
+    internal enum ActivePhase
+    {
+        Reduce,
+        AddNothingEnabled,
+        AddCannotAddMore,
+        Add,
+    }
+
+    /// <summary>
+    /// Decides what to do when the trigger says the quota is met.
+    /// </summary>
+    internal static InactivePhase DecideInactivePhase(
+        ManagerJobState currentState,
+        bool controlDeepDrills
+    ) =>
+        currentState != ManagerJobState.Completed ? InactivePhase.Complete
+        : controlDeepDrills ? InactivePhase.RecheckDrills
+        : InactivePhase.Nothing;
+
+    /// <summary>
+    /// Decides what to do when the trigger says the quota is not met.
+    /// </summary>
+    internal static ActivePhase DecideActivePhase(
+        Trigger_Threshold.Directive directive,
+        bool shouldRemoveMore,
+        bool anyTaskEnabled,
+        bool canAddMore
+    ) =>
+        directive != Trigger_Threshold.Directive.Increase || shouldRemoveMore ? ActivePhase.Reduce
+        : !anyTaskEnabled ? ActivePhase.AddNothingEnabled
+        : !canAddMore ? ActivePhase.AddCannotAddMore
+        : ActivePhase.Add;
+
     [CoroutineSettingsMethod(HasOperationsPerTickSetting = false)]
     protected override Coroutine GatherJobDataCoroutine(
         ManagerLog jobLog,
@@ -1297,14 +1612,14 @@ internal sealed class ManagerJob_Mining
     {
         if (!TriggerThreshold.State)
         {
-            if (JobState != ManagerJobState.Completed)
+            var inactivePhase = DecideInactivePhase(JobState, ControlDeepDrills);
+            if (inactivePhase == InactivePhase.Complete)
             {
-                JobState = ManagerJobState.Completed;
-                jobLog.AddDetail("ColonyManagerRedux.Logs.JobCompleted".Translate());
+                jobLog.AddDetail(LanguageData.Logs.JobCompleted);
 
                 data.Value = new MiningWorkData { Kind = MiningWorkKind.CleanUpAndDisableDrills };
             }
-            else if (ControlDeepDrills)
+            else if (inactivePhase == InactivePhase.RecheckDrills)
             {
                 // The quota is still met, but a deep drill placed on a new
                 // deposit after the job completed wouldn't have been caught
@@ -1332,17 +1647,13 @@ internal sealed class ManagerJob_Mining
         CleanDeadDesignations(_designations, null, jobLog);
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
-        yield return AddRelevantGameDesignations(jobLog).ResumeWhenOtherCoroutineIsCompleted();
+        yield return AddRelevantGameDesignations(jobLog).ResumeWhenOtherCoroutineSucceeds();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
         // update counts
-        yield return ChunksCachedValue
-            .DoUpdateIfNeeded(force: true)
-            .ResumeWhenOtherCoroutineIsCompleted();
+        yield return ChunksCachedValue.ForceUpdate().ResumeWhenOtherCoroutineSucceeds();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
-        yield return DesignatedCachedValue
-            .DoUpdateIfNeeded(force: true)
-            .ResumeWhenOtherCoroutineIsCompleted();
+        yield return DesignatedCachedValue.ForceUpdate().ResumeWhenOtherCoroutineSucceeds();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
         // designate work until trigger is met.
@@ -1352,11 +1663,13 @@ internal sealed class ManagerJob_Mining
                 + DesignatedCachedValue.Value
         );
 
-        // Plan drill updates once, against the not-yet-decremented count, exactly like the
-        // pre-two-phase-split code did before branching on whether to reduce or add
-        // designations below — the drill on/off decision only cares whether the trigger's
-        // target is currently met, not which branch that leads to.
+        // Plan drill updates once, against the not-yet-decremented count, before branching on
+        // whether to reduce or add designations below — the drill on/off decision only cares
+        // whether the trigger's target is currently met, not which branch that leads to.
         var workData = new MiningWorkData();
+        workData.DisallowedDesignationsToRemove.AddRange(
+            PlanDisallowedDesignations(_designations, [], IsDisallowedDesignation)
+        );
         if (ControlDeepDrills)
         {
             ColonyManagerReduxMod.Instance.LogVerboseMessage("Planning deep drill updates");
@@ -1368,15 +1681,20 @@ internal sealed class ManagerJob_Mining
         }
 
         var directive = TriggerThreshold.GetDirective(count.Value);
-        if (
-            directive != Trigger_Threshold.Directive.Increase
-            || ColonyManagerReduxMod.Settings.ShouldRemoveMoreDesignations(_designations.Count)
-        )
+        var activePhase = DecideActivePhase(
+            directive,
+            ColonyManagerReduxMod.Settings.ShouldRemoveMoreDesignations(
+                KeptDesignationCount(workData)
+            ),
+            ShouldHaulMapChunks || DeconstructBuildings || AllowMining,
+            ColonyManagerReduxMod.Settings.CanAddMoreDesignations(KeptDesignationCount(workData))
+        );
+        if (activePhase == ActivePhase.Reduce)
         {
             workData.Kind = MiningWorkKind.ReduceDesignations;
 
             yield return PlanReduceDesignations(jobLog, count, workData)
-                .ResumeWhenOtherCoroutineIsCompleted();
+                .ResumeWhenOtherCoroutineSucceeds();
 
             data.Value = workData;
             yield break;
@@ -1384,29 +1702,23 @@ internal sealed class ManagerJob_Mining
 
         workData.Kind = MiningWorkKind.AddDesignations;
 
-        if (!HaulMapChunks && !DeconstructBuildings && !AllowMining)
+        if (activePhase == ActivePhase.AddNothingEnabled)
         {
             data.Value = workData;
             yield break;
         }
 
-        if (!ColonyManagerReduxMod.Settings.CanAddMoreDesignations(_designations.Count))
+        if (activePhase == ActivePhase.AddCannotAddMore)
         {
             jobLog.AddDetail(
-                "ColonyManagerRedux.Logs.CantAddMoreDesignations".Translate(
-                    "ColonyManagerRedux.Mining.Logs.Rocks".Translate(),
-                    Def.label
-                )
+                LanguageData.Logs.CantAddMoreDesignations(LanguageData.Mining.Logs.Rocks, Def.label)
             );
             data.Value = workData;
             yield break;
         }
 
         jobLog.AddDetail(
-            "ColonyManagerRedux.Logs.CurrentCount".Translate(
-                count.Value,
-                TriggerThreshold.TargetCount
-            )
+            LanguageData.Logs.CurrentCount(count.Value, TriggerThreshold.TargetCountLabel)
         );
 
         yield return new ResumeAfterTicks(ticksBetweenOperations);
@@ -1418,10 +1730,10 @@ internal sealed class ManagerJob_Mining
             switch (task)
             {
                 case Task.HaulChunks:
-                    if (HaulMapChunks)
+                    if (ShouldHaulMapChunks)
                     {
                         yield return PlanHaulChunks(count, workData)
-                            .ResumeWhenOtherCoroutineIsCompleted();
+                            .ResumeWhenOtherCoroutineSucceeds();
                     }
                     else
                     {
@@ -1432,7 +1744,7 @@ internal sealed class ManagerJob_Mining
                     if (DeconstructBuildings)
                     {
                         yield return PlanDeconstructBuildings(jobLog, count, workData)
-                            .ResumeWhenOtherCoroutineIsCompleted();
+                            .ResumeWhenOtherCoroutineSucceeds();
                     }
                     else
                     {
@@ -1443,7 +1755,7 @@ internal sealed class ManagerJob_Mining
                     if (AllowMining)
                     {
                         yield return PlanMineResources(count, workData)
-                            .ResumeWhenOtherCoroutineIsCompleted();
+                            .ResumeWhenOtherCoroutineSucceeds();
                     }
                     else
                     {
@@ -1458,13 +1770,13 @@ internal sealed class ManagerJob_Mining
             if (
                 !isLastTask
                 && !ColonyManagerReduxMod.Settings.CanAddMoreDesignations(
-                    _designations.Count + workData.DesignationsToAdd.Count
+                    KeptDesignationCount(workData) + workData.DesignationsToAdd.Count
                 )
             )
             {
                 jobLog.AddDetail(
-                    "ColonyManagerRedux.Logs.CantAddMoreDesignations".Translate(
-                        "ColonyManagerRedux.Mining.Logs.Rocks".Translate(),
+                    LanguageData.Logs.CantAddMoreDesignations(
+                        LanguageData.Mining.Logs.Rocks,
                         Def.label
                     )
                 );
@@ -1483,34 +1795,41 @@ internal sealed class ManagerJob_Mining
     private void PlanDeepDrillUpdates(ManagerLog? jobLog, Boxed<int>? count, MiningWorkData data)
     {
         var drills = _cachedDeepDrills.Value;
-        ColonyManagerReduxMod.Instance.LogVerboseMessage(
+        ColonyManagerReduxMod.Instance.LogVerboseMessage(() =>
             $"Found {drills.Count} deep drills on map {Manager.map.Tile}"
         );
-        data.ShouldEnableDrills =
-            count != null
-            && TriggerThreshold.GetDirective(count.Value) == Trigger_Threshold.Directive.Increase;
+        data.ShouldEnableDrills = ShouldEnableDrills(
+            count != null,
+            count != null ? TriggerThreshold.GetDirective(count.Value) : default
+        );
 
-        foreach (var (building, drill) in drills.Where(d => !d.building.DestroyedOrNull()))
+        foreach (var (building, drill) in drills.Where(d => d.building is { Spawned: true }))
         {
             _ = drill.GetNextResource(out var resDef, out _, out _);
-            if (!Counted(resDef) && !resDef.GetChunkProducts().Any(Counted))
+            var forbidden =
+                building.TryGetComp<CompForbiddable>(out var forbiddable) && forbiddable.Forbidden;
+            var plan = DecideDrill(
+                Counted(resDef),
+                () => resDef.GetChunkProducts().Any(Counted),
+                forbidden
+            );
+            if (plan == DrillPlan.SkipNotCounted)
             {
-                ColonyManagerReduxMod.Instance.LogVerboseMessage(
+                ColonyManagerReduxMod.Instance.LogVerboseMessage(() =>
                     $"Skipping deep drill {building.Label} - not counted because {resDef.label} is not counted"
                 );
                 continue;
             }
 
-            if (building.TryGetComp<CompForbiddable>(out var forbiddable) && forbiddable.Forbidden)
+            if (plan == DrillPlan.SkipForbidden)
             {
-                ColonyManagerReduxMod.Instance.LogVerboseMessage(
+                ColonyManagerReduxMod.Instance.LogVerboseMessage(() =>
                     $"Skipping deep drill {building.Label} - forbidden"
                 );
                 jobLog?.AddDetail(
-                    "ColonyManagerRedux.Mining.Logs.SkipForbiddenDeepDrill".Translate(resDef.label),
+                    LanguageData.Mining.Logs.SkipForbiddenDeepDrill(resDef.label),
                     building
                 );
-
                 continue;
             }
 
@@ -1520,6 +1839,29 @@ internal sealed class ManagerJob_Mining
             }
         }
     }
+
+    internal enum DrillPlan
+    {
+        Flick,
+        SkipNotCounted,
+        SkipForbidden,
+    }
+
+    internal static bool ShouldEnableDrills(bool hasCount, Trigger_Threshold.Directive directive) =>
+        hasCount && directive == Trigger_Threshold.Directive.Increase;
+
+    /// <summary>
+    /// A drill is only managed when its next resource, or a product of that resource's chunk,
+    /// is counted; a managed drill that is forbidden is skipped.
+    /// </summary>
+    internal static DrillPlan DecideDrill(
+        bool resourceCounted,
+        Func<bool> chunkProductCounted,
+        bool forbidden
+    ) =>
+        !resourceCounted && !chunkProductCounted() ? DrillPlan.SkipNotCounted
+        : forbidden ? DrillPlan.SkipForbidden
+        : DrillPlan.Flick;
 
     [CoroutineSettingsMethod]
     private Coroutine PlanReduceDesignations(
@@ -1538,24 +1880,25 @@ internal sealed class ManagerJob_Mining
 
         List<Designation> sortedMineDesignations = [];
         yield return GetThingsSorted(
-                _designations.Where(d =>
-                    d.def == DesignationDefOf.Mine
-                    && d.target.IsValid
-                    && d.target.Cell.GetFirstThing<Mineable>(Manager.map) is not null
-                ),
+                _designations
+                    .Except(data.DisallowedDesignationsToRemove)
+                    .Where(d =>
+                        d.def == DesignationDefOf.Mine
+                        && d.target.IsValid
+                        && d.target.Cell.GetFirstThing<Mineable>(Manager.map) is not null
+                    ),
                 sortedMineDesignations,
                 _ => true,
                 (m, d) => -GetCountInMineral(m) / d,
                 d => d.target.Cell.GetFirstThing<Mineable>(Manager.map)
             )
-            .ResumeWhenOtherCoroutineIsCompleted();
+            .ResumeWhenOtherCoroutineSucceeds();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
         // Removal is only planned here, not applied, so _designations.Count itself never
-        // shrinks as we go (unlike the pre-two-phase-split code, which deleted designations
-        // as it iterated). Track how many we've planned to remove so far and subtract that
-        // from _designations.Count to get the same shrinking "effective count" the old
-        // ShouldRemoveMoreDesignations checks relied on to stop once back under the cap.
+        // shrinks as we go. Track how many we've planned to remove so far and subtract that
+        // from KeptDesignationCount to get the shrinking "effective count" that stops removal
+        // once back under the cap.
         var plannedRemovalCount = 0;
 
         // plan reducing designations until we're just above target
@@ -1568,7 +1911,7 @@ internal sealed class ManagerJob_Mining
             if (
                 TriggerThreshold.DoesCountMeetTarget(count)
                 || ColonyManagerReduxMod.Settings.ShouldRemoveMoreDesignations(
-                    _designations.Count - plannedRemovalCount
+                    KeptDesignationCount(data) - plannedRemovalCount
                 )
             )
             {
@@ -1577,6 +1920,7 @@ internal sealed class ManagerJob_Mining
             }
             else
             {
+                count.Value += mineableYield;
                 break;
             }
 
@@ -1590,21 +1934,21 @@ internal sealed class ManagerJob_Mining
         if (
             TriggerThreshold.DoesCountMeetTarget(count)
             || ColonyManagerReduxMod.Settings.ShouldRemoveMoreDesignations(
-                _designations.Count - plannedRemovalCount
+                KeptDesignationCount(data) - plannedRemovalCount
             )
         )
         {
             List<Designation> sortedDeconstructDesignations = [];
             yield return GetThingsSorted(
-                    _designations.Where(d =>
-                        d.target.HasThing && d.def == DesignationDefOf.Deconstruct
-                    ),
+                    _designations
+                        .Except(data.DisallowedDesignationsToRemove)
+                        .Where(d => d.target.HasThing && d.def == DesignationDefOf.Deconstruct),
                     sortedDeconstructDesignations,
                     _ => true,
                     (b, d) => -GetCountInBuilding(b) / d,
                     d => (Building)d.target.Thing
                 )
-                .ResumeWhenOtherCoroutineIsCompleted();
+                .ResumeWhenOtherCoroutineSucceeds();
             yield return new ResumeAfterTicks(ticksBetweenOperations);
 
             for (var i = 0; i < sortedDeconstructDesignations.Count; i++)
@@ -1616,7 +1960,7 @@ internal sealed class ManagerJob_Mining
                 if (
                     TriggerThreshold.DoesCountMeetTarget(count)
                     || ColonyManagerReduxMod.Settings.ShouldRemoveMoreDesignations(
-                        _designations.Count - plannedRemovalCount
+                        KeptDesignationCount(data) - plannedRemovalCount
                     )
                 )
                 {
@@ -1627,6 +1971,7 @@ internal sealed class ManagerJob_Mining
                 }
                 else
                 {
+                    count.Value += buildingYield;
                     break;
                 }
 
@@ -1641,7 +1986,7 @@ internal sealed class ManagerJob_Mining
         if (
             TriggerThreshold.DoesCountMeetTarget(count)
             || ColonyManagerReduxMod.Settings.ShouldRemoveMoreDesignations(
-                _designations.Count - plannedRemovalCount
+                KeptDesignationCount(data) - plannedRemovalCount
             )
         )
         {
@@ -1653,7 +1998,7 @@ internal sealed class ManagerJob_Mining
                     (c, d) => -GetCountInChunk(c) / d,
                     d => d.target.Thing
                 )
-                .ResumeWhenOtherCoroutineIsCompleted();
+                .ResumeWhenOtherCoroutineSucceeds();
             yield return new ResumeAfterTicks(ticksBetweenOperations);
 
             for (var i = 0; i < sortedHaulDesignations.Count; i++)
@@ -1665,7 +2010,7 @@ internal sealed class ManagerJob_Mining
                 if (
                     TriggerThreshold.DoesCountMeetTarget(count)
                     || ColonyManagerReduxMod.Settings.ShouldRemoveMoreDesignations(
-                        _designations.Count - plannedRemovalCount
+                        KeptDesignationCount(data) - plannedRemovalCount
                     )
                 )
                 {
@@ -1674,6 +2019,7 @@ internal sealed class ManagerJob_Mining
                 }
                 else
                 {
+                    count.Value += chunkCount;
                     break;
                 }
 
@@ -1691,8 +2037,8 @@ internal sealed class ManagerJob_Mining
         )
         {
             jobLog.AddDetail(
-                "ColonyManagerRedux.Logs.TargetsAlreadySatisfied".Translate(
-                    "ColonyManagerRedux.Mining.Logs.Rocks".Translate(),
+                LanguageData.Keys.Logs.TargetsAlreadySatisfied.Translate(
+                    LanguageData.Mining.Logs.Rocks,
                     Def.label
                 )
             );
@@ -1708,40 +2054,35 @@ internal sealed class ManagerJob_Mining
         var ticksBetweenOperations =
             ColonyManagerReduxMod.Settings.GetTicksBetweenOperationsForCoroutine(PlanHaulChunks);
 
-        var map = Manager.map;
         List<Thing> sortedChunks = [];
         yield return GetTargetsSorted(
                 sortedChunks,
-                t =>
-                    t.def.IsChunk()
-                    && !t.IsInAnyStorage()
-                    && !t.IsForbidden(Faction.OfPlayer)
-                    && !map.reservationManager.IsReserved(t)
-                    && Manager.map.designationManager.DesignationOn(t) == null
-                    && GetCountInChunk(t) > 0,
+                IsValidHaulTarget,
                 (c, d) => GetCountInChunk(c) / d
             )
-            .ResumeWhenOtherCoroutineIsCompleted();
+            .ResumeWhenOtherCoroutineSucceeds();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
-        for (var i = 0; i < sortedChunks.Count; i++)
-        {
-            var chunk = sortedChunks[i];
-            if (
-                TriggerThreshold.DoesCountMeetTarget(count)
-                || !ColonyManagerReduxMod.Settings.CanAddMoreDesignations(
-                    _designations.Count + data.DesignationsToAdd.Count
-                )
+        var i = -1;
+        foreach (
+            var step in Utilities_Planning.WalkAdditions(
+                count.Value,
+                sortedChunks,
+                GetCountInChunk,
+                TriggerThreshold.DoesCountMeetTarget,
+                () =>
+                    ColonyManagerReduxMod.Settings.CanAddMoreDesignations(
+                        KeptDesignationCount(data) + data.DesignationsToAdd.Count
+                    )
             )
-            {
-                break;
-            }
+        )
+        {
+            count.Value = step.CountAfter;
+            data.DesignationsToAdd.Add(
+                (step.Item, DesignationDefOf.Haul, step.Yield, step.CountAfter)
+            );
 
-            var chunkCount = GetCountInChunk(chunk);
-            count.Value += chunkCount;
-            data.DesignationsToAdd.Add((chunk, DesignationDefOf.Haul, chunkCount, count.Value));
-
-            if (i > 0 && i % operationsPerTick == 0)
+            if (++i > 0 && i % operationsPerTick == 0)
             {
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
             }
@@ -1769,57 +2110,62 @@ internal sealed class ManagerJob_Mining
                 b => IsValidDeconstructionTarget(b),
                 (b, d) => GetCountInBuilding(b) / d
             )
-            .ResumeWhenOtherCoroutineIsCompleted();
+            .ResumeWhenOtherCoroutineSucceeds();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
         var ancientDangerRects = Manager.AncientDangerRects;
         List<LocalTargetInfo> skippedAncientDangerTargets = [];
+        var plannedRemovals = PlannedRemovals(data);
 
-        for (var i = 0; i < sortedBuildings.Count; i++)
-        {
-            var building = sortedBuildings[i];
-            if (
-                TriggerThreshold.DoesCountMeetTarget(count)
-                || !ColonyManagerReduxMod.Settings.CanAddMoreDesignations(
-                    _designations.Count + data.DesignationsToAdd.Count
-                )
-            )
-            {
-                break;
-            }
-
-            var buildingCount = GetCountInBuilding(building);
-
-            var skipBuilding = false;
-            if (!DeconstructAncientDangerWhenFogged)
-            {
-                for (var j = ancientDangerRects.Count - 1; j >= 0; j--)
+        var i = -1;
+        foreach (
+            var step in Utilities_Planning.WalkAdditions(
+                count.Value,
+                sortedBuildings,
+                GetCountInBuilding,
+                TriggerThreshold.DoesCountMeetTarget,
+                () =>
+                    ColonyManagerReduxMod.Settings.CanAddMoreDesignations(
+                        KeptDesignationCount(data) + data.DesignationsToAdd.Count
+                    ),
+                building =>
                 {
-                    var ancientDangerRect = ancientDangerRects[j];
-                    if (!ancientDangerRect.CenterCell.Fogged(Manager))
+                    if (DeconstructAncientDangerWhenFogged)
                     {
-                        ancientDangerRects.RemoveAt(j);
-                        continue;
+                        return !IsARoofSupport_Advanced(building, plannedRemovals);
                     }
 
-                    if (ancientDangerRect.Contains(building.Position))
+                    for (var j = ancientDangerRects.Count - 1; j >= 0; j--)
                     {
-                        skipBuilding = true;
-                        skippedAncientDangerTargets.Add(building);
-                        break;
+                        var ancientDangerRect = ancientDangerRects[j];
+                        if (!ancientDangerRect.CenterCell.Fogged(Manager))
+                        {
+                            ancientDangerRects.RemoveAt(j);
+                            continue;
+                        }
+
+                        if (ancientDangerRect.Contains(building.Position))
+                        {
+                            skippedAncientDangerTargets.Add(building);
+                            return false;
+                        }
                     }
+
+                    return !IsARoofSupport_Advanced(building, plannedRemovals);
                 }
-            }
-
-            if (!skipBuilding)
+            )
+        )
+        {
+            if (step.Accepted)
             {
-                count.Value += buildingCount;
+                _ = plannedRemovals.Add(step.Item);
+                count.Value = step.CountAfter;
                 data.DesignationsToAdd.Add(
-                    (building, DesignationDefOf.Deconstruct, buildingCount, count.Value)
+                    (step.Item, DesignationDefOf.Deconstruct, step.Yield, step.CountAfter)
                 );
             }
 
-            if (i > 0 && i % operationsPerTick == 0)
+            if (++i > 0 && i % operationsPerTick == 0)
             {
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
             }
@@ -1827,7 +2173,7 @@ internal sealed class ManagerJob_Mining
         if (skippedAncientDangerTargets.Count > 0)
         {
             jobLog.AddDetail(
-                "ColonyManagerRedux.Mining.Logs.SkippedAncientDangerBuildings".Translate(
+                LanguageData.Mining.Logs.SkippedAncientDangerBuildings(
                     skippedAncientDangerTargets.Count
                 ),
                 skippedAncientDangerTargets
@@ -1850,33 +2196,35 @@ internal sealed class ManagerJob_Mining
                 m => IsValidMiningTarget(m),
                 (m, d) => GetCountInMineral(m) / d
             )
-            .ResumeWhenOtherCoroutineIsCompleted();
+            .ResumeWhenOtherCoroutineSucceeds();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
-        for (var i = 0; i < sortedMineable.Count; i++)
-        {
-            var mineable = sortedMineable[i];
-            if (
-                TriggerThreshold.DoesCountMeetTarget(count)
-                || !ColonyManagerReduxMod.Settings.CanAddMoreDesignations(
-                    _designations.Count + data.DesignationsToAdd.Count
-                )
+        var plannedRemovals = PlannedRemovals(data);
+        var i = -1;
+        foreach (
+            var step in Utilities_Planning.WalkAdditions(
+                count.Value,
+                sortedMineable,
+                GetCountInMineral,
+                TriggerThreshold.DoesCountMeetTarget,
+                () =>
+                    ColonyManagerReduxMod.Settings.CanAddMoreDesignations(
+                        KeptDesignationCount(data) + data.DesignationsToAdd.Count
+                    ),
+                m => !IsARoofSupport_Advanced(m, plannedRemovals)
             )
+        )
+        {
+            if (step.Accepted)
             {
-                break;
-            }
-
-            var mineableCount = GetCountInMineral(mineable);
-
-            if (!IsARoofSupport_Advanced(mineable))
-            {
-                count.Value += mineableCount;
+                _ = plannedRemovals.Add(step.Item);
+                count.Value = step.CountAfter;
                 data.DesignationsToAdd.Add(
-                    (mineable, DesignationDefOf.Mine, mineableCount, count.Value)
+                    (step.Item, DesignationDefOf.Mine, step.Yield, step.CountAfter)
                 );
             }
 
-            if (i > 0 && i % operationsPerTick == 0)
+            if (++i > 0 && i % operationsPerTick == 0)
             {
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
             }
@@ -1891,12 +2239,19 @@ internal sealed class ManagerJob_Mining
     {
         if (data.Kind == MiningWorkKind.CleanUpAndDisableDrills)
         {
-            // Matches the old behavior of not counting a completion cleanup, or flicking off
-            // newly discovered drills after completion, as "work done" for this cycle.
+            // A completion cleanup, or flicking off newly discovered drills after completion,
+            // doesn't count as "work done" for this cycle.
             // CleanUp() plans and applies its own drill flicks synchronously (data's
             // DrillCandidatesToFlick is never populated for this Kind), so there's nothing
             // left for ExecuteDrillFlicks to do here.
-            CleanUp(jobLog);
+            // Already completed means that this was done before the game was saved; planning the
+            // drill flicks again would log the forbidden drills again.
+            if (JobState != ManagerJobState.Completed)
+            {
+                CleanUp(jobLog);
+                // Only once cleaned up, so that a run discarded before this is planned again.
+                JobState = ManagerJobState.Completed;
+            }
             yield break;
         }
 
@@ -1905,18 +2260,23 @@ internal sealed class ManagerJob_Mining
             // The job already completed and its designations were cleaned up previously;
             // only the newly discovered drills gathered above need flicking, so don't
             // re-run CleanUp() here.
-            yield return ExecuteDrillFlicks(jobLog, data, null)
-                .ResumeWhenOtherCoroutineIsCompleted();
+            yield return ExecuteDrillFlicks(jobLog, data, null).ResumeWhenOtherCoroutineSucceeds();
             yield break;
         }
 
-        yield return ExecuteDrillFlicks(jobLog, data, workDone)
-            .ResumeWhenOtherCoroutineIsCompleted();
+        yield return ExecuteDrillFlicks(jobLog, data, workDone).ResumeWhenOtherCoroutineSucceeds();
+
+        ExecuteDisallowedDesignations(
+            _designations,
+            data.DisallowedDesignationsToRemove,
+            IsDisallowedDesignation,
+            LanguageData.Mining.Logs.Targets,
+            jobLog
+        );
 
         yield return data.Kind == MiningWorkKind.ReduceDesignations
-            ? ExecuteReduceDesignations(jobLog, data, workDone)
-                .ResumeWhenOtherCoroutineIsCompleted()
-            : ExecuteAddDesignations(jobLog, data, workDone).ResumeWhenOtherCoroutineIsCompleted();
+            ? ExecuteReduceDesignations(jobLog, data, workDone).ResumeWhenOtherCoroutineSucceeds()
+            : ExecuteAddDesignations(jobLog, data, workDone).ResumeWhenOtherCoroutineSucceeds();
     }
 
     [CoroutineSettingsMethod]
@@ -1937,22 +2297,28 @@ internal sealed class ManagerJob_Mining
         var i = 0;
         foreach (var (flickable, resDef) in data.DrillCandidatesToFlick)
         {
-            if (flickable.parent.DestroyedOrNull())
+            // The drill may have been destroyed, uninstalled or forbidden since it was planned.
+            if (
+                flickable.parent is not { Spawned: true }
+                || flickable.parent.IsForbidden(Faction.OfPlayer)
+            )
             {
                 continue;
             }
 
-            ColonyManagerReduxMod.Instance.LogVerboseMessage(
+            ColonyManagerReduxMod.Instance.LogVerboseMessage(() =>
                 $"Flicking deep drill {flickable.parent.Label} "
-                    + $"{(data.ShouldEnableDrills ? "on" : "off")} - currently "
-                    + $"{(flickable.SwitchIsOn ? "on" : "off")}"
+                + $"{(data.ShouldEnableDrills ? "on" : "off")} - currently "
+                + $"{(flickable.SwitchIsOn ? "on" : "off")}"
             );
+            // A drill that is still waiting for a colonist to flick it has already been reported.
+            var isNewFlick = flickable.wantSwitchOn != data.ShouldEnableDrills;
             flickable.wantSwitchOn = data.ShouldEnableDrills;
             FlickUtility.UpdateFlickDesignation(flickable.parent);
-            if (flickable.WantsFlick())
+            if (isNewFlick && flickable.WantsFlick())
             {
                 jobLog?.AddDetail(
-                    "ColonyManagerRedux.Mining.Logs.FlickedDeepDrill".Translate(
+                    LanguageData.Mining.Logs.FlickedDeepDrill(
                         resDef.label,
                         (
                             (string)(data.ShouldEnableDrills ? "On" : "Off").Translate()
@@ -2002,9 +2368,14 @@ internal sealed class ManagerJob_Mining
 
         foreach (var (designation, yieldAmount, countAfter) in data.MineDesignationsToRemove)
         {
+            _ = _designations.Remove(designation);
+            if (!designation.IsInGame())
+            {
+                continue;
+            }
+
             var mineable = designation.target.Cell.GetFirstThing<Mineable>(Manager.map);
             designation.Delete();
-            _ = _designations.Remove(designation);
 
             // The execute phase is gated behind ~95% of the job's work timer, so the mineable
             // planned for removal during gather may already be gone by the time we get here;
@@ -2012,9 +2383,9 @@ internal sealed class ManagerJob_Mining
             if (!mineable.DestroyedOrNull())
             {
                 jobLog.AddDetail(
-                    "ColonyManagerRedux.Logs.RemoveDesignation".Translate(
+                    LanguageData.Logs.RemoveDesignation(
                         DesignationDefOf.Mine.ActionText(),
-                        "ColonyManagerRedux.Mining.Logs.Rock".Translate(),
+                        LanguageData.Mining.Logs.Rock,
                         mineable.Label,
                         yieldAmount,
                         countAfter,
@@ -2034,16 +2405,21 @@ internal sealed class ManagerJob_Mining
 
         foreach (var (designation, yieldAmount, countAfter) in data.DeconstructDesignationsToRemove)
         {
+            _ = _designations.Remove(designation);
+            if (!designation.IsInGame())
+            {
+                continue;
+            }
+
             var building = (Building)designation.target.Thing;
             designation.Delete();
-            _ = _designations.Remove(designation);
 
             if (!building.DestroyedOrNull())
             {
                 jobLog.AddDetail(
-                    "ColonyManagerRedux.Logs.RemoveDesignation".Translate(
+                    LanguageData.Logs.RemoveDesignation(
                         DesignationDefOf.Deconstruct.ActionText(),
-                        "ColonyManagerRedux.Mining.Logs.Building".Translate(),
+                        LanguageData.Mining.Logs.Building,
                         building.Label,
                         yieldAmount,
                         countAfter,
@@ -2063,16 +2439,21 @@ internal sealed class ManagerJob_Mining
 
         foreach (var (designation, yieldAmount, countAfter) in data.HaulDesignationsToRemove)
         {
+            _ = _designations.Remove(designation);
+            if (!designation.IsInGame())
+            {
+                continue;
+            }
+
             var chunk = designation.target.Thing;
             designation.Delete();
-            _ = _designations.Remove(designation);
 
             if (!chunk.DestroyedOrNull())
             {
                 jobLog.AddDetail(
-                    "ColonyManagerRedux.Logs.RemoveDesignation".Translate(
+                    LanguageData.Logs.RemoveDesignation(
                         DesignationDefOf.Haul.ActionText(),
-                        "ColonyManagerRedux.Mining.Logs.Chunk".Translate(),
+                        LanguageData.Mining.Logs.Chunk,
                         chunk.Label,
                         yieldAmount,
                         countAfter,
@@ -2106,13 +2487,16 @@ internal sealed class ManagerJob_Mining
                 ExecuteAddDesignations
             );
 
-        var i = 0;
-        foreach (var (target, def, amount, countAfter) in data.DesignationsToAdd)
+        var i = -1;
+        foreach (var (planned, def, amount, countAfter) in data.DesignationsToAdd)
         {
-            // The execute phase is gated behind ~95% of the job's work timer, so the target
-            // planned during gather may have been destroyed, despawned, or hauled away by the
-            // time we get here; re-validate before designating it.
-            if (target.DestroyedOrNull())
+            // Checking a target can be slow, so skipped targets count towards the limit too.
+            if (++i > 0 && i % operationsPerTick == 0)
+            {
+                yield return new ResumeAfterTicks(ticksBetweenOperations);
+            }
+
+            if (planned.Find(Manager.map) is not { } target || !CanStillDesignate(target, def))
             {
                 continue;
             }
@@ -2122,22 +2506,13 @@ internal sealed class ManagerJob_Mining
 
             var (actionText, itemLabel) =
                 def == DesignationDefOf.Haul
-                    ? (
-                        DesignationDefOf.Haul.ActionText(),
-                        "ColonyManagerRedux.Mining.Logs.Chunk".Translate()
-                    )
+                    ? (DesignationDefOf.Haul.ActionText(), LanguageData.Mining.Logs.Chunk)
                 : def == DesignationDefOf.Deconstruct
-                    ? (
-                        DesignationDefOf.Deconstruct.ActionText(),
-                        "ColonyManagerRedux.Mining.Logs.Building".Translate()
-                    )
-                : (
-                    DesignationDefOf.Mine.ActionText(),
-                    "ColonyManagerRedux.Mining.Logs.Rock".Translate()
-                );
+                    ? (DesignationDefOf.Deconstruct.ActionText(), LanguageData.Mining.Logs.Building)
+                : (DesignationDefOf.Mine.ActionText(), LanguageData.Mining.Logs.Rock);
 
             jobLog.AddDetail(
-                "ColonyManagerRedux.Logs.AddDesignation".Translate(
+                LanguageData.Logs.AddDesignation(
                     actionText,
                     itemLabel,
                     target.Label,
@@ -2147,14 +2522,28 @@ internal sealed class ManagerJob_Mining
                 ),
                 target
             );
-
-            i++;
-            if (i > 0 && i % operationsPerTick == 0)
-            {
-                yield return new ResumeAfterTicks(ticksBetweenOperations);
-            }
         }
     }
+
+    /// <summary>
+    /// Whether a target planned for designation during gather can still be designated at execute
+    /// time. It may have been destroyed, designated by someone else, claimed, or hauled into
+    /// storage since, which removes its designation, or become the only support of a roof.
+    /// </summary>
+    private bool CanStillDesignate(Thing target, DesignationDef def) =>
+        Utilities_Planning.CanStillDesignate(target, Manager.map, def)
+        && (
+            def == DesignationDefOf.Haul ? IsValidHaulTarget(target)
+            : def == DesignationDefOf.Deconstruct
+                ? target is Building building
+                    && IsValidDeconstructionTarget(building)
+                    && !IsARoofSupport_Advanced(building)
+            : target is Mineable mineable
+                // AddDesignation leaves a cell that already has any designation as it is.
+                && !Manager.map.designationManager.HasMapDesignationAt(mineable.Position)
+                && IsValidMiningTarget(mineable)
+                && !IsARoofSupport_Advanced(mineable)
+        );
 
     protected override IEnumerable<Designation> GetIntersectionDesignations(
         DesignationDef? designationDef
@@ -2190,7 +2579,7 @@ internal sealed class ManagerJob_Mining
 
     public void Notify_StoneChunkMined(Pawn _, Thing thing)
     {
-        if (!HaulMinedChunks)
+        if (!ShouldHaulMinedChunks)
         {
             return;
         }

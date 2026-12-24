@@ -1,5 +1,5 @@
 // CompManagerJobHistory.cs
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2025 Alexander Krivács Schrøder
 
 namespace ColonyManagerRedux;
 
@@ -37,8 +37,8 @@ public class CompManagerJobHistory : ManagerJobComp
             YAxisSuffix = Props.yAxisSuffix,
         };
 
-    private int? _currentUpdateTick;
-    private bool _reportedSkippedUpdateTick;
+    internal int? _currentUpdateTick;
+    internal bool _reportedSkippedUpdateTick;
 
     /// <inheritdoc/>
     protected internal override void CompTick()
@@ -50,10 +50,18 @@ public class CompManagerJobHistory : ManagerJobComp
 
         var ticksGame = Find.TickManager.TicksGame;
 
-        if (!_reportedSkippedUpdateTick && _queuedToRecord > 0 && _currentUpdateTick != ticksGame)
+        if (
+            ShouldSkipUpdate(
+                _reportedSkippedUpdateTick,
+                _queuedToRecord,
+                _currentUpdateTick,
+                ticksGame
+            )
+        )
         {
             ColonyManagerReduxMod.Instance.LogWarning(
-                "It was time for a history update, but the previous update hasn't finished yet. "
+                $"It was time for a history update for job '{Parent.Label}' (ID "
+                    + $"{Parent.GetUniqueLoadID()}), but the previous update hasn't finished yet. "
                     + "This means that your history updates are taking longer than "
                     + History.PeriodTickInterval(Period.Day)
                     + " ticks, which either means you have a "
@@ -72,29 +80,55 @@ public class CompManagerJobHistory : ManagerJobComp
 
         _ = MultiTickCoroutineManager.StartCoroutine(
             DoHistoryUpdateCoroutine(worker, ticksGame),
+            coroutineFailedCallback: ReportFailedHistoryUpdate,
             debugHandle: "DoHistoryUpdateCoroutine"
         );
     }
 
-    private static bool _isRecordingHistory;
-    private static int _queuedToRecord;
+    internal void ReportFailedHistoryUpdate(Exception exception) =>
+        ColonyManagerReduxMod.Instance.LogError(
+            $"The history update for job '{Parent.Label}' (ID {Parent.GetUniqueLoadID()}) "
+                + $"failed, so nothing was recorded for it this time:\n{exception}"
+        );
+
+    internal static bool ShouldSkipUpdate(
+        bool alreadyReported,
+        int queuedToRecord,
+        int? currentUpdateTick,
+        int ticksGame
+    ) => !alreadyReported && queuedToRecord > 0 && currentUpdateTick != ticksGame;
+
+    internal static bool _isRecordingHistory;
+    internal static int _queuedToRecord;
+
+    // The static recording state outlives a Game, and the history update coroutines of a game
+    // that is left don't put it back to idle, so each new or loaded game starts from here.
+    internal static void ResetRecordingState()
+    {
+        _isRecordingHistory = false;
+        _queuedToRecord = 0;
+    }
 
     [CoroutineSettingsMethod]
-    private Coroutine DoHistoryUpdateCoroutine(HistoryWorker worker, int tick)
+    internal Coroutine DoHistoryUpdateCoroutine(HistoryWorker worker, int tick)
     {
         if (_isRecordingHistory)
         {
             // we only want to run one history update coroutine at any one time, even if many
             // get scheduled to run at once
             _queuedToRecord++;
-            ColonyManagerReduxMod.Instance.LogDebug($"Queueing @ {_queuedToRecord}");
+            ColonyManagerReduxMod.Instance.LogVerboseMessage(() =>
+                $"Queueing history update @ {_queuedToRecord}"
+            );
             yield return new ResumeWhenTrue(() => !_isRecordingHistory);
             _queuedToRecord--;
-            ColonyManagerReduxMod.Instance.LogDebug($"Done queueing @ {_queuedToRecord}");
+            ColonyManagerReduxMod.Instance.LogVerboseMessage(() =>
+                $"Done queueing history update @ {_queuedToRecord}"
+            );
         }
         else
         {
-            ColonyManagerReduxMod.Instance.LogDebug("No queueing");
+            ColonyManagerReduxMod.Instance.LogVerboseMessage("No history update queueing");
         }
         _isRecordingHistory = true;
         using var _ = new DoOnDispose(() =>
@@ -104,8 +138,8 @@ public class CompManagerJobHistory : ManagerJobComp
             {
                 _reportedSkippedUpdateTick = false;
                 _currentUpdateTick = null;
-                ColonyManagerReduxMod.Instance.LogDebug(
-                    $"Reset _reportedSkippedUpdateTick and _currentUpdateTick"
+                ColonyManagerReduxMod.Instance.LogVerboseMessage(
+                    "Reset _reportedSkippedUpdateTick and _currentUpdateTick"
                 );
             }
         });
@@ -115,13 +149,13 @@ public class CompManagerJobHistory : ManagerJobComp
                 DoHistoryUpdateCoroutine
             );
 
-        ColonyManagerReduxMod.Instance.LogDebug($"Doing history for {Parent.Label}");
+        ColonyManagerReduxMod.Instance.LogVerboseMessage(() => $"Doing history for {Parent.Label}");
 
         var coroutineStartTick = Find.TickManager.TicksGame;
 
         if (Props.Worker.HistoryUpdateCoroutine(Parent, tick) is { } coroutine)
         {
-            yield return coroutine.ResumeWhenOtherCoroutineIsCompleted();
+            yield return coroutine.ResumeWhenOtherCoroutineSucceeds();
             yield return new ResumeAfterTicks(ticksBetweenOperations);
         }
 
@@ -135,7 +169,7 @@ public class CompManagerJobHistory : ManagerJobComp
             {
                 yield return Props
                     .Worker.GetMaxForHistoryChapterCoroutine(Parent, tick, chapterDef, count)
-                    .ResumeWhenOtherCoroutineIsCompleted();
+                    .ResumeWhenOtherCoroutineSucceeds();
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
                 chapterCounts[i] = count.Value;
             }
@@ -149,34 +183,33 @@ public class CompManagerJobHistory : ManagerJobComp
             var preChapterTick = Find.TickManager.TicksGame;
             yield return Props
                 .Worker.GetCountForHistoryChapterCoroutine(Parent, tick, chapterDef, count)
-                .ResumeWhenOtherCoroutineIsCompleted();
+                .ResumeWhenOtherCoroutineSucceeds();
             yield return new ResumeAfterTicks(ticksBetweenOperations);
-            ColonyManagerReduxMod.Instance.LogDebug(
+            ColonyManagerReduxMod.Instance.LogVerboseMessage(() =>
                 $"{nameof(HistoryWorker.GetCountForHistoryChapterCoroutine)} for chapter "
-                    + $"{chapterDef.defName} took "
-                    + $"{Find.TickManager.TicksGame - preChapterTick} ticks to complete"
+                + $"{chapterDef.defName} took "
+                + $"{Find.TickManager.TicksGame - preChapterTick} ticks to complete"
             );
             chapterCounts[i] = count.Value;
 
             preChapterTick = Find.TickManager.TicksGame;
             yield return Props
                 .Worker.GetTargetForHistoryChapterCoroutine(Parent, tick, chapterDef, count)
-                .ResumeWhenOtherCoroutineIsCompleted();
+                .ResumeWhenOtherCoroutineSucceeds();
             yield return new ResumeAfterTicks(ticksBetweenOperations);
-            ColonyManagerReduxMod.Instance.LogDebug(
+            ColonyManagerReduxMod.Instance.LogVerboseMessage(() =>
                 $"{nameof(HistoryWorker.GetTargetForHistoryChapterCoroutine)} for chapter "
-                    + $"{chapterDef.defName} took "
-                    + $"{Find.TickManager.TicksGame - preChapterTick} ticks to complete"
+                + $"{chapterDef.defName} took "
+                + $"{Find.TickManager.TicksGame - preChapterTick} ticks to complete"
             );
             chapterTargets[i] = count.Value;
         }
 
         History.Update(tick, chapterCounts, chapterTargets);
 
-        var coroutineEndTick = Find.TickManager.TicksGame;
-        var tickCount = coroutineEndTick - coroutineStartTick;
-        ColonyManagerReduxMod.Instance.LogDebug(
-            $"{nameof(DoHistoryUpdateCoroutine)} took {tickCount} ticks to complete"
+        ColonyManagerReduxMod.Instance.LogVerboseMessage(() =>
+            $"{nameof(DoHistoryUpdateCoroutine)} took "
+            + $"{Find.TickManager.TicksGame - coroutineStartTick} ticks to complete"
         );
     }
 
@@ -187,6 +220,12 @@ public class CompManagerJobHistory : ManagerJobComp
         if (Parent.Manager.ScribeSameGameData)
         {
             Scribe_Deep.Look(ref history, "history");
+
+            // The def decides the unit, not the save.
+            if (Scribe.mode == LoadSaveMode.LoadingVars && history != null)
+            {
+                history.YAxisSuffix = Props.yAxisSuffix;
+            }
         }
     }
 }
@@ -267,14 +306,8 @@ public abstract class HistoryWorker
         Boxed<int> count
     )
     {
-        if (count == null)
-        {
-            throw new ArgumentNullException(nameof(count));
-        }
-        if (chapterDef == null)
-        {
-            throw new ArgumentNullException(nameof(chapterDef));
-        }
+        ArgumentNullException.ThrowIfNull(count);
+        ArgumentNullException.ThrowIfNull(chapterDef);
 
 #pragma warning disable CS0618
         try
@@ -283,11 +316,11 @@ public abstract class HistoryWorker
         }
         catch (NotImplementedException)
         {
-            ColonyManagerReduxMod.Instance.LogWarning(
-                $"Neither "
-                    + $"{nameof(GetCountForHistoryChapter)} nor "
-                    + $"{nameof(GetCountForHistoryChapterCoroutine)} have been overridden, so we're "
-                    + $"returning a count of 0 for {chapterDef.defName} in {GetType().FullName}."
+            WarnUnimplementedOnce(
+                nameof(GetCountForHistoryChapter),
+                nameof(GetCountForHistoryChapterCoroutine),
+                "count",
+                chapterDef
             );
             count.Value = 0;
         }
@@ -310,14 +343,8 @@ public abstract class HistoryWorker
         Boxed<int> target
     )
     {
-        if (target == null)
-        {
-            throw new ArgumentNullException(nameof(target));
-        }
-        if (chapterDef == null)
-        {
-            throw new ArgumentNullException(nameof(chapterDef));
-        }
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(chapterDef);
 
 #pragma warning disable CS0618
         try
@@ -326,11 +353,11 @@ public abstract class HistoryWorker
         }
         catch (NotImplementedException)
         {
-            ColonyManagerReduxMod.Instance.LogWarning(
-                $"Neither "
-                    + $"{nameof(GetTargetForHistoryChapter)} nor "
-                    + $"{nameof(GetTargetForHistoryChapterCoroutine)} have been overridden, so we're "
-                    + $"returning a target count of 0 for {chapterDef.defName} in {GetType().FullName}."
+            WarnUnimplementedOnce(
+                nameof(GetTargetForHistoryChapter),
+                nameof(GetTargetForHistoryChapterCoroutine),
+                "target count",
+                chapterDef
             );
             target.Value = 0;
         }
@@ -353,14 +380,8 @@ public abstract class HistoryWorker
         Boxed<int> max
     )
     {
-        if (max == null)
-        {
-            throw new ArgumentNullException(nameof(max));
-        }
-        if (chapterDef == null)
-        {
-            throw new ArgumentNullException(nameof(chapterDef));
-        }
+        ArgumentNullException.ThrowIfNull(max);
+        ArgumentNullException.ThrowIfNull(chapterDef);
 
 #pragma warning disable CS0618
         try
@@ -369,10 +390,11 @@ public abstract class HistoryWorker
         }
         catch (NotImplementedException)
         {
-            ColonyManagerReduxMod.Instance.LogWarning(
-                $"Neither {nameof(GetMaxForHistoryChapter)} "
-                    + $"nor {nameof(GetMaxForHistoryChapterCoroutine)} have been overridden, so we're "
-                    + $"returning a max count of 0 for {chapterDef.defName} in {GetType().FullName}."
+            WarnUnimplementedOnce(
+                nameof(GetMaxForHistoryChapter),
+                nameof(GetMaxForHistoryChapterCoroutine),
+                "max count",
+                chapterDef
             );
             max.Value = 0;
         }
@@ -394,6 +416,26 @@ public abstract class HistoryWorker
     /// <param name="tick">The game tick for which to perform the update.</param>
     /// <returns>A coroutine that performs the history update, or null if not implemented.</returns>
     public virtual Coroutine? HistoryUpdateCoroutine(ManagerJob managerJob, int tick) => null;
+
+    private static readonly HashSet<(Type, string, string)> _warnedUnimplemented = [];
+
+    private protected void WarnUnimplementedOnce(
+        string obsoleteMethod,
+        string coroutineMethod,
+        string valueName,
+        ManagerJobHistoryChapterDef chapterDef
+    )
+    {
+        if (!_warnedUnimplemented.Add((GetType(), coroutineMethod, chapterDef.defName)))
+        {
+            return;
+        }
+
+        ColonyManagerReduxMod.Instance.LogWarning(
+            $"Neither {obsoleteMethod} nor {coroutineMethod} have been overridden, so we're "
+                + $"returning a {valueName} of 0 for {chapterDef.defName} in {GetType().FullName}."
+        );
+    }
 }
 
 /// <summary>
@@ -450,14 +492,8 @@ public abstract class HistoryWorker<T> : HistoryWorker
         Boxed<int> count
     )
     {
-        if (count == null)
-        {
-            throw new ArgumentNullException(nameof(count));
-        }
-        if (chapterDef == null)
-        {
-            throw new ArgumentNullException(nameof(chapterDef));
-        }
+        ArgumentNullException.ThrowIfNull(count);
+        ArgumentNullException.ThrowIfNull(chapterDef);
 
 #pragma warning disable CS0618
         try
@@ -466,11 +502,11 @@ public abstract class HistoryWorker<T> : HistoryWorker
         }
         catch (NotImplementedException)
         {
-            ColonyManagerReduxMod.Instance.LogWarning(
-                $"Neither "
-                    + $"{nameof(GetCountForHistoryChapter)} nor "
-                    + $"{nameof(GetCountForHistoryChapterCoroutine)} have been overridden, so we're "
-                    + $"returning a count of 0 for {chapterDef.defName} in {GetType().FullName}."
+            WarnUnimplementedOnce(
+                nameof(GetCountForHistoryChapter),
+                nameof(GetCountForHistoryChapterCoroutine),
+                "count",
+                chapterDef
             );
             count.Value = 0;
         }
@@ -493,14 +529,8 @@ public abstract class HistoryWorker<T> : HistoryWorker
         Boxed<int> target
     )
     {
-        if (target == null)
-        {
-            throw new ArgumentNullException(nameof(target));
-        }
-        if (chapterDef == null)
-        {
-            throw new ArgumentNullException(nameof(chapterDef));
-        }
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(chapterDef);
 
 #pragma warning disable CS0618
         try
@@ -509,11 +539,11 @@ public abstract class HistoryWorker<T> : HistoryWorker
         }
         catch (NotImplementedException)
         {
-            ColonyManagerReduxMod.Instance.LogWarning(
-                $"Neither "
-                    + $"{nameof(GetTargetForHistoryChapter)} nor "
-                    + $"{nameof(GetTargetForHistoryChapterCoroutine)} have been overridden, so we're "
-                    + $"returning a target count of 0 for {chapterDef.defName} in {GetType().FullName}."
+            WarnUnimplementedOnce(
+                nameof(GetTargetForHistoryChapter),
+                nameof(GetTargetForHistoryChapterCoroutine),
+                "target count",
+                chapterDef
             );
             target.Value = 0;
         }
@@ -536,14 +566,8 @@ public abstract class HistoryWorker<T> : HistoryWorker
         Boxed<int> max
     )
     {
-        if (max == null)
-        {
-            throw new ArgumentNullException(nameof(max));
-        }
-        if (chapterDef == null)
-        {
-            throw new ArgumentNullException(nameof(chapterDef));
-        }
+        ArgumentNullException.ThrowIfNull(max);
+        ArgumentNullException.ThrowIfNull(chapterDef);
 
 #pragma warning disable CS0618
         try
@@ -552,6 +576,12 @@ public abstract class HistoryWorker<T> : HistoryWorker
         }
         catch (NotImplementedException)
         {
+            WarnUnimplementedOnce(
+                nameof(GetMaxForHistoryChapter),
+                nameof(GetMaxForHistoryChapterCoroutine),
+                "max count",
+                chapterDef
+            );
             max.Value = 0;
         }
 #pragma warning restore CS0618

@@ -1,7 +1,8 @@
 ﻿// Trigger_Threshold.cs
 // Copyright Karel Kroeze, 2018-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
+using System.Runtime.ExceptionServices;
 using ilyvion.Laboratory.Extensions;
 using ilyvion.Laboratory.UI;
 using static ColonyManagerRedux.Constants;
@@ -38,6 +39,12 @@ public sealed class Trigger_Threshold : Trigger
         /// The current count is not equal to the target count.
         /// </summary>
         NotEquals,
+
+        /// <summary>
+        /// There is no threshold: the job is always active, whatever the current count is, and
+        /// the target count is ignored.
+        /// </summary>
+        NoThreshold,
     }
 
     /// <summary>
@@ -72,6 +79,7 @@ public sealed class Trigger_Threshold : Trigger
         Ops.Equals,
         Ops.HigherThan,
         Ops.NotEquals,
+        Ops.NoThreshold,
     ];
 
     /// <summary>
@@ -85,6 +93,7 @@ public sealed class Trigger_Threshold : Trigger
         Ops.LowerThan,
         Ops.Equals,
         Ops.NotEquals,
+        Ops.NoThreshold,
     ];
 
     private IReadOnlyList<Ops> _supportedOps;
@@ -119,10 +128,7 @@ public sealed class Trigger_Threshold : Trigger
     /// <exception cref="ArgumentException">Thrown if <paramref name="supportedOps"/> is empty.</exception>
     public void RestrictSupportedOps(IReadOnlyList<Ops> supportedOps)
     {
-        if (supportedOps == null)
-        {
-            throw new ArgumentNullException(nameof(supportedOps));
-        }
+        ArgumentNullException.ThrowIfNull(supportedOps);
         if (supportedOps.Count == 0)
         {
             throw new ArgumentException(
@@ -130,6 +136,7 @@ public sealed class Trigger_Threshold : Trigger
                 nameof(supportedOps)
             );
         }
+        InvalidateCount();
         _supportedOps = supportedOps;
         _supportedOpsSet = [.. supportedOps];
 
@@ -171,8 +178,45 @@ public sealed class Trigger_Threshold : Trigger
     public bool CountAllOnMap
     {
         get => countAllOnMap;
-        set => countAllOnMap = value;
+        set
+        {
+            if (countAllOnMap != value)
+            {
+                countAllOnMap = value;
+                InvalidateCount();
+            }
+        }
     }
+
+    private bool countInstalledBuildings;
+
+    /// <summary>
+    /// Gets or sets whether to count installed buildings, not just packed ones. They are counted
+    /// anywhere on the map, or only in <see cref="Stockpile"/> if one is set.
+    /// </summary>
+    public bool CountInstalledBuildings
+    {
+        get => countInstalledBuildings;
+        set
+        {
+            if (countInstalledBuildings != value)
+            {
+                countInstalledBuildings = value;
+                InvalidateCount();
+            }
+        }
+    }
+
+    private bool? _allowsBuildings;
+
+    /// <summary>
+    /// Gets whether the threshold filter allows any building, i.e. whether
+    /// <see cref="CountInstalledBuildings"/> can affect the count.
+    /// </summary>
+    public bool AllowsBuildings =>
+        _allowsBuildings ??= ThresholdFilter.AllowedThingDefs.Any(def =>
+            def?.category == ThingCategory.Building
+        );
 
     private int maxUpperThreshold;
 
@@ -201,6 +245,12 @@ public sealed class Trigger_Threshold : Trigger
     }
 
     /// <summary>
+    /// Gets whether the job's activity depends on the count, i.e. whether <see cref="Op"/> is
+    /// anything but <see cref="Ops.NoThreshold"/>.
+    /// </summary>
+    public bool HasThreshold => op != Ops.NoThreshold;
+
+    /// <summary>
     /// Gets the parent filter used for allowed things.
     /// </summary>
     public ThingFilter ParentFilter { get; private set; }
@@ -213,12 +263,24 @@ public sealed class Trigger_Threshold : Trigger
     public Zone_Stockpile? Stockpile
     {
         get => stockpile;
-        set => stockpile = value;
+        set
+        {
+            if (stockpile != value)
+            {
+                stockpile = value;
+                InvalidateCount();
+            }
+        }
     }
 
     /// <summary>
-    /// Gets a reference to the stockpile associated with this trigger.
+    /// Gets a reference to the stockpile associated with this trigger. Writing through it
+    /// doesn't refresh the cached count; set <see cref="Stockpile"/> to change the stockpile.
     /// </summary>
+    [Obsolete(
+        "Set Stockpile instead, which also refreshes the cached count; "
+            + "this property will be removed in a future version."
+    )]
     public ref Zone_Stockpile? StockpileRef => ref stockpile;
 
     private int targetCount;
@@ -234,14 +296,51 @@ public sealed class Trigger_Threshold : Trigger
         set => targetCount = ClampTargetCount(value);
     }
 
+    /// <summary>
+    /// Gets <see cref="TargetCount"/>, or 0 when there is no threshold. Use it where a target is
+    /// recorded, such as a history chapter's target line.
+    /// </summary>
+    public int EffectiveTargetCount => HasThreshold ? targetCount : 0;
+
+    // Turning AllowAnyThreshold on resets the parent filter to everything storable; turning it
+    // off restricts the threshold filter to what the parent filter allows.
+    internal static (
+        bool ResetParentFilter,
+        bool DisallowAllOutsideParent
+    ) DecideAllowAnyThresholdChange(bool wasOn, bool nowOn) => (nowOn && !wasOn, wasOn && !nowOn);
+
     // Kept separate from the TargetCount setter so it's unit-testable without constructing a
     // live Trigger_Threshold (its constructors require a real ManagerJob).
     internal static int ClampTargetCount(int value) => Math.Max(0, value);
 
+    // Kept separate from the constructor so it's unit-testable without constructing a live
+    // Trigger_Threshold. A freshly constructed ThingFilter leaves AllowedHitPointsPercents and
+    // AllowedQualityLevels at their zeroed struct default (0%-0% hitpoints, no quality levels
+    // allowed) rather than "allow everything", so a job created in the current session (before
+    // any save/load round trip re-populates them) would otherwise reject every item.
+    internal static ThingFilter CreateThresholdFilter(Action settingsChangedCallback)
+    {
+        var filter = new ThingFilter(settingsChangedCallback);
+        filter.SetDisallowAll();
+        filter.AllowedHitPointsPercents = FloatRange.ZeroToOne;
+        filter.AllowedQualityLevels = QualityRange.All;
+        return filter;
+    }
+
     /// <summary>
-    /// Gets a label representing the operation and target count.
+    /// Gets a label representing the operation and target count, or saying that there is no
+    /// threshold.
     /// </summary>
-    public string TargetLabel => $"{OpString} {targetCount}";
+    public string TargetLabel =>
+        HasThreshold ? $"{OpString} {targetCount}" : $"({TargetCountLabel})";
+
+    /// <summary>
+    /// Gets a label for the target count alone, or one saying that there is no threshold.
+    /// </summary>
+    public string TargetCountLabel =>
+        HasThreshold
+            ? targetCount.ToString(CultureInfo.InvariantCulture)
+            : LanguageData.Threshold.NoThreshold.Inline;
 
     private ThingFilter thresholdFilter;
 
@@ -249,7 +348,16 @@ public sealed class Trigger_Threshold : Trigger
     /// Gets the filter used to determine which things are counted toward the threshold.
     /// </summary>
     public ThingFilter ThresholdFilter => thresholdFilter;
-    private readonly CachedValue<int> _cachedCurrentCount = new(0);
+    private readonly CachedValue<int> _cachedCurrentCount = new(0, updated: false);
+
+    // Schedules the display's refreshes of an expired count; its own value is unused, since a
+    // refresh stores its count in _cachedCurrentCount.
+    private readonly MultiTickCachedValue<int> _countRefresh;
+
+    // Bumped by every settings change that affects the count; _countedGeneration is the
+    // generation of the latest stored count.
+    private int _countGeneration;
+    private int _countedGeneration = -1;
 
     private string? _stockpile_scribe;
 
@@ -288,14 +396,8 @@ public sealed class Trigger_Threshold : Trigger
     public Trigger_Threshold(ManagerJob job, IReadOnlyList<Ops> supportedOps)
         : base(job)
     {
-        if (job == null)
-        {
-            throw new ArgumentNullException(nameof(job));
-        }
-        if (supportedOps == null)
-        {
-            throw new ArgumentNullException(nameof(supportedOps));
-        }
+        ArgumentNullException.ThrowIfNull(job);
+        ArgumentNullException.ThrowIfNull(supportedOps);
         if (supportedOps.Count == 0)
         {
             throw new ArgumentException(
@@ -308,35 +410,175 @@ public sealed class Trigger_Threshold : Trigger
 
         var settings = ColonyManagerReduxMod.Settings;
         countAllOnMap = settings.DefaultCountAllOnMap;
+        countInstalledBuildings = settings.DefaultCountInstalledBuildings;
 
         ParentFilter = ThingFilter.CreateOnlyEverStorableThingFilter();
 
-        thresholdFilter = new ThingFilter(ThresholdFilter_SettingsChanged);
-        ThresholdFilter.SetDisallowAll();
+        thresholdFilter = CreateThresholdFilter(ThresholdFilter_SettingsChanged);
 
         op = DefaultOp;
         maxUpperThreshold = job.MaxUpperThreshold;
         targetCount = settings.DefaultTargetCount;
+
+        TryCountCurrentItems = TryCountCurrentItemsOnMap;
+        CountCurrentItemsCoroutine = GetCurrentCountCoroutine;
+        _countRefresh = new(0, RefreshCountCoroutine);
+    }
+
+    private void InvalidateCount()
+    {
+        _cachedCurrentCount.Invalidate();
+        _allowsBuildings = null;
+        _countGeneration++;
     }
 
     private void ThresholdFilter_SettingsChanged()
     {
-        _cachedCurrentCount.Invalidate();
+        InvalidateCount();
         SettingsChanged?.Invoke();
     }
 
-    private int CurrentCountRaw =>
-        Job.Manager.map.CountProducts(ThresholdFilter, stockpile, CountAllOnMap);
+    internal delegate bool TryCountItems(out int count, out AggregateException? failure);
+
+    /// <summary>Counts the items matching the threshold filter; replaceable by tests.</summary>
+    internal TryCountItems TryCountCurrentItems { get; set; }
+
+    private bool TryCountCurrentItemsOnMap(out int count, out AggregateException? failure) =>
+        Job.Manager.map.TryCountProducts(
+            ThresholdFilter,
+            out count,
+            out failure,
+            stockpile,
+            CountAllOnMap,
+            CountInstalledBuildings
+        );
+
+    private int _lastSuccessfulCount;
+    private ExceptionDispatchInfo? _countFailure;
 
     /// <summary>
-    /// Gets the current count of items matching the threshold filter.
+    /// Gets whether the latest count failed. While it has, the display count is the last
+    /// successful one.
+    /// </summary>
+    public bool CountFailed => _countFailure != null;
+
+    /// <summary>
+    /// Gets the current count of items matching the threshold filter. UI code should use
+    /// <see cref="GetCurrentCountForDisplay"/> instead.
     /// </summary>
     /// <param name="cached">Whether to use the cached value if available.</param>
     /// <returns>The current count.</returns>
-    public int GetCurrentCount(bool cached = true) =>
-        cached && _cachedCurrentCount.TryGetValue(out var value)
-            ? value
-            : _cachedCurrentCount.Update(CurrentCountRaw);
+    /// <exception cref="AggregateException">Thrown if the latest count failed.</exception>
+    public int GetCurrentCount(bool cached = true)
+    {
+        var count = GetCurrentCountSynchronously(cached);
+        _countFailure?.Throw();
+        return count;
+    }
+
+    /// <summary>
+    /// Gets the current count of items matching the threshold filter without throwing. If the
+    /// latest count failed, returns the last successful count and sets <see cref="CountFailed"/>.
+    /// An expired count is refreshed by a coroutine, and the previous count is returned until
+    /// it has finished; the first count, and the first one after a settings change, are counted
+    /// right away.
+    /// </summary>
+    /// <param name="cached">
+    /// Whether to use the cached value if available. If not, the count is counted right away.
+    /// </param>
+    /// <returns>The current count, or the last successful one if counting failed.</returns>
+    public int GetCurrentCountForDisplay(bool cached = true)
+    {
+        if (!cached || _countedGeneration != _countGeneration)
+        {
+            return GetCurrentCountSynchronously(cached: false);
+        }
+        if (_cachedCurrentCount.TryGetValue(out var value))
+        {
+            return value;
+        }
+        _ = _countRefresh.DoUpdateIfNeeded();
+        return _lastSuccessfulCount;
+    }
+
+    private int GetCurrentCountSynchronously(bool cached)
+    {
+        if (cached && _cachedCurrentCount.TryGetValue(out var value))
+        {
+            return value;
+        }
+
+        var generation = _countGeneration;
+        return TryCountCurrentItems(out var count, out var failure) || failure is null
+            ? StoreCount(count, generation)
+            : StoreCountFailure(failure, generation);
+    }
+
+    private int StoreCount(int count, int generation)
+    {
+        _countFailure = null;
+        _lastSuccessfulCount = count;
+        _countedGeneration = generation;
+        return _cachedCurrentCount.Update(count);
+    }
+
+    private int StoreCountFailure(AggregateException failure, int generation)
+    {
+        // Only the first failure in a row is logged, since a failing count is retried every
+        // time the cache expires.
+        if (_countFailure == null)
+        {
+            ColonyManagerReduxMod.Instance.LogError(
+                $"Counting the threshold items of job {Job.GetUniqueLoadID()} failed; "
+                    + "showing the last successful count, and not logging further failures "
+                    + $"until counting works again:\n{failure}"
+            );
+        }
+        _countFailure = ExceptionDispatchInfo.Capture(failure);
+        _countedGeneration = generation;
+        return _cachedCurrentCount.Update(_lastSuccessfulCount);
+    }
+
+    /// <summary>Counts the items matching the threshold filter; replaceable by tests.</summary>
+    internal Func<Boxed<int>, Coroutine> CountCurrentItemsCoroutine { get; set; }
+
+    private Coroutine RefreshCountCoroutine(AnyBoxed<int> result)
+    {
+        var generation = _countGeneration;
+        Boxed<int> count = new(0);
+        var countHandle = MultiTickCoroutineManager.StartCoroutine(
+            CountCurrentItemsCoroutine(count),
+            debugHandle: $"{nameof(Trigger_Threshold)}.{nameof(CountCurrentItemsCoroutine)}"
+        );
+        yield return countHandle.ResumeWhenOtherCoroutineIsCompleted();
+
+        // A count started before a settings change, or cancelled, counts nothing current.
+        if (generation != _countGeneration || countHandle.IsCancelled)
+        {
+            yield break;
+        }
+        result.Value = countHandle.Exception is { } exception
+            ? StoreCountFailure(
+                new AggregateException("Counting the threshold items failed", exception),
+                generation
+            )
+            : StoreCount(count.Value, generation);
+    }
+
+    /// <summary>
+    /// Gets the current count for display, marked in red when the latest count failed.
+    /// </summary>
+    public string CurrentCountLabel =>
+        Utilities.CountLabel(GetCurrentCountForDisplay(), CountFailed);
+
+    /// <summary>
+    /// Appends a note explaining the marked counts to <paramref name="tooltip"/> when the latest
+    /// count, or counting the job's <see cref="ManagerJob.ExpectedAdditionalCount"/>, failed.
+    /// </summary>
+    /// <param name="tooltip">The tooltip to append the note to.</param>
+    /// <returns>The tooltip, with the note if a count failed.</returns>
+    public string WithCountFailureNote(string tooltip) =>
+        Utilities.WithCountFailureNote(tooltip, CountFailed || Job.ExpectedAdditionalCountFailed);
 
     /// <summary>
     /// Gets a coroutine that updates the count of items matching the threshold filter.
@@ -344,7 +586,13 @@ public sealed class Trigger_Threshold : Trigger
     /// <param name="count">A boxed integer to store the result.</param>
     /// <returns>A coroutine for updating the count.</returns>
     public Coroutine GetCurrentCountCoroutine(Boxed<int> count) =>
-        Job.Manager.map.CountProductsCoroutine(ThresholdFilter, count, stockpile, CountAllOnMap);
+        Job.Manager.map.CountProductsCoroutine(
+            ThresholdFilter,
+            count,
+            stockpile,
+            CountAllOnMap,
+            CountInstalledBuildings
+        );
 
     /// <summary>
     /// Gets a window displaying details for this threshold trigger.
@@ -377,6 +625,7 @@ public sealed class Trigger_Threshold : Trigger
             Ops.Equals => "=",
             Ops.HigherThan => ">",
             Ops.NotEquals => "!=",
+            Ops.NoThreshold => LanguageData.Threshold.NoThreshold.Self,
             _ => "?",
         };
 
@@ -386,30 +635,48 @@ public sealed class Trigger_Threshold : Trigger
     /// <summary>
     /// Gets the current state of the trigger (whether the job should be active).
     /// </summary>
-    public override bool State => !DoesCountMeetTarget(GetCurrentCount());
+    public override bool State => !HasThreshold || !DoesCountMeetTarget(GetCurrentCount());
 
     /// <inheritdoc/>
-    public override string StatusTooltip =>
-        Job.ExpectedAdditionalCount > 0
-            ? "ColonyManagerRedux.Thresholds.ThresholdCountWithExpected".Translate(
-                GetCurrentCount(),
-                Job.ExpectedAdditionalCount,
-                TargetLabel
-            )
-            : "ColonyManagerRedux.Thresholds.ThresholdCount".Translate(
-                GetCurrentCount(),
-                TargetLabel
-            );
+    public override string StatusTooltip
+    {
+        get
+        {
+            if (Job.ExpectedAdditionalCount > 0 || Job.ExpectedAdditionalCountFailed)
+            {
+                var expected = Utilities.CountLabel(
+                    Job.ExpectedAdditionalCount,
+                    Job.ExpectedAdditionalCountFailed
+                );
+                return HasThreshold
+                    ? LanguageData.Thresholds.ThresholdCountWithExpected(
+                        CurrentCountLabel,
+                        expected,
+                        TargetLabel
+                    )
+                    : LanguageData.Thresholds.AlwaysActiveWithExpected(CurrentCountLabel, expected);
+            }
+            return HasThreshold
+                ? LanguageData.Thresholds.ThresholdCount(CurrentCountLabel, TargetLabel)
+                : LanguageData.Thresholds.AlwaysActive(CurrentCountLabel);
+        }
+    }
 
     /// <inheritdoc/>
     public override void DrawVerticalProgressBars(Rect progressRect, bool active)
     {
         progressRect.xMin += progressRect.width - 10;
+        var tooltip = WithCountFailureNote(StatusTooltip);
+        if (!HasThreshold)
+        {
+            TooltipHandler.TipRegion(progressRect, tooltip);
+            return;
+        }
         DrawVerticalProgressBar(
             progressRect,
-            GetCurrentCount(),
-            targetCount,
-            StatusTooltip,
+            GetCurrentCountForDisplay(),
+            TargetCount,
+            tooltip,
             active,
             Resources.BarBackgroundActiveTexture,
             Job.ExpectedAdditionalCount
@@ -420,11 +687,17 @@ public sealed class Trigger_Threshold : Trigger
     public override void DrawHorizontalProgressBars(Rect progressRect, bool active)
     {
         progressRect.height = SmallIconSize;
+        var tooltip = WithCountFailureNote(StatusTooltip);
+        if (!HasThreshold)
+        {
+            TooltipHandler.TipRegion(progressRect, tooltip);
+            return;
+        }
         DrawHorizontalProgressBar(
             progressRect,
-            GetCurrentCount(),
-            targetCount,
-            StatusTooltip,
+            GetCurrentCountForDisplay(),
+            TargetCount,
+            tooltip,
             active,
             Resources.BarBackgroundActiveTexture,
             Job.ExpectedAdditionalCount
@@ -443,10 +716,7 @@ public sealed class Trigger_Threshold : Trigger
         Func<Designation, string?>? designationLabelGetter = null
     )
     {
-        if (targets == null)
-        {
-            throw new ArgumentNullException(nameof(targets));
-        }
+        ArgumentNullException.ThrowIfNull(targets);
 
         var hasTargets = !targets.NullOrEmpty();
 
@@ -472,27 +742,35 @@ public sealed class Trigger_Threshold : Trigger
         cur.y += entryHeight;
 
         var thresholdRect = new Rect(cur.x, cur.y, width, SliderHeight);
-        cur.y += SliderHeight;
+        if (HasThreshold)
+        {
+            cur.y += SliderHeight;
+        }
 
         Widgets.DrawHighlightIfMouseover(thresholdLabelRect);
+        if (!HasThreshold)
+        {
+            // The caller's label and tooltip describe a target.
+            label = StatusTooltip;
+            tooltip = LanguageData.Thresholds.AlwaysActiveTooltip(CurrentCountLabel);
+        }
+
         if (label.NullOrEmpty())
         {
-            label =
-                "ColonyManagerRedux.Thresholds.ThresholdCount".Translate(
-                    GetCurrentCount(),
-                    TargetLabel
-                ) + ":";
+            label = LanguageData.Thresholds.ThresholdCount(CurrentCountLabel, TargetLabel) + ":";
         }
 
         if (tooltip.NullOrEmpty())
         {
-            tooltip = "ColonyManagerRedux.Thresholds.ThresholdCountTooltip".Translate(
-                GetCurrentCount(),
-                TargetLabel
-            );
+            tooltip = LanguageData.Thresholds.ThresholdCountTooltip(CurrentCountLabel, TargetLabel);
         }
 
-        IlyvionWidgets.Label(thresholdLabelRect, label!, tooltip, TextAnchor.MiddleLeft);
+        IlyvionWidgets.Label(
+            thresholdLabelRect,
+            label!,
+            WithCountFailureNote(tooltip!),
+            TextAnchor.MiddleLeft
+        );
 
         // add a little icon to mark interactivity
         GUI.color = Mouse.IsOver(thresholdLabelRect) ? GenUI.MouseoverColor : Color.white;
@@ -580,24 +858,26 @@ public sealed class Trigger_Threshold : Trigger
         //allowAnyThresholdRect.height = allowAnyThresholdLabelHeight;
         Utilities.DrawToggle(
             allowAnyThresholdRect,
-            "ColonyManagerRedux.Threshold.AllowAnyThreshold".Translate(),
-            "ColonyManagerRedux.Threshold.AllowAnyThreshold.Tip".Translate(),
+            LanguageData.Threshold.AllowAnyThreshold.Self,
+            LanguageData.Threshold.AllowAnyThreshold.Tip,
             ref allowAnyThreshold,
             leaveRoomForAdditionalIcon: false
         );
+        var (resetParentFilter, disallowAllOutsideParent) = DecideAllowAnyThresholdChange(
+            currentAllowAnyThreshold,
+            allowAnyThreshold
+        );
+        if (resetParentFilter)
+        {
+            ParentFilter = ThingFilter.CreateOnlyEverStorableThingFilter();
+        }
         if (currentAllowAnyThreshold != allowAnyThreshold)
         {
-            if (allowAnyThreshold)
-            {
-                // if we allow any threshold, we need to reset the parent filter
-                ParentFilter = ThingFilter.CreateOnlyEverStorableThingFilter();
-            }
             AllowAnyThresholdChanged?.Invoke();
-            if (!allowAnyThreshold)
-            {
-                // if we disallow any threshold, we need to disallow all items not in the parent filter
-                ThresholdFilter.SetDisallowAll(ParentFilter.AllowedThingDefs);
-            }
+        }
+        if (disallowAllOutsideParent)
+        {
+            ThresholdFilter.SetDisallowAll(ParentFilter.AllowedThingDefs);
         }
 
         // var iconRect = new Rect(
@@ -618,15 +898,48 @@ public sealed class Trigger_Threshold : Trigger
         var countAllOnMapRect = new Rect(cur.x, cur.y, width, entryHeight);
         cur.y += entryHeight;
 
+        var currentCountAllOnMap = countAllOnMap;
         Utilities.DrawToggle(
             countAllOnMapRect,
-            "ColonyManagerRedux.Threshold.CountAllOnMap".Translate(),
-            "ColonyManagerRedux.Threshold.CountAllOnMap.Tip".Translate(),
+            LanguageData.Threshold.CountAllOnMap.Self,
+            LanguageData.Threshold.CountAllOnMap.Tip,
             ref countAllOnMap,
             true
         );
-        targetCount = (int)
-            Widgets.HorizontalSlider(thresholdRect, targetCount, 0, maxUpperThreshold);
+        if (currentCountAllOnMap != countAllOnMap)
+        {
+            InvalidateCount();
+        }
+        DrawCountInstalledBuildingsToggle(ref cur, width);
+        if (HasThreshold)
+        {
+            targetCount = (int)
+                Widgets.HorizontalSlider(thresholdRect, targetCount, 0, maxUpperThreshold);
+        }
+    }
+
+    /// <summary>
+    /// Draws the toggle for <see cref="CountInstalledBuildings"/>, or nothing if the threshold
+    /// filter allows no buildings.
+    /// </summary>
+    /// <param name="pos">The position to draw at, moved below the toggle if it's drawn.</param>
+    /// <param name="width">The width of the toggle.</param>
+    public void DrawCountInstalledBuildingsToggle(ref Vector2 pos, float width)
+    {
+        if (!AllowsBuildings)
+        {
+            return;
+        }
+
+        var count = CountInstalledBuildings;
+        Utilities.DrawToggle(
+            ref pos,
+            width,
+            LanguageData.Threshold.CountInstalledBuildings.Self,
+            LanguageData.Threshold.CountInstalledBuildings.Tip,
+            ref count
+        );
+        CountInstalledBuildings = count;
     }
 
     /// <inheritdoc />
@@ -643,6 +956,14 @@ public sealed class Trigger_Threshold : Trigger
         );
         Scribe_Values.Look(ref allowAnyThreshold, "allowAnyThreshold");
         Scribe_Values.Look(ref countAllOnMap, "countAllOnMap");
+        // Jobs saved without this setting counted installed buildings along with everything else
+        // on the map.
+        Scribe_Values.Look(
+            ref countInstalledBuildings,
+            "countInstalledBuildings",
+            countAllOnMap,
+            forceSave: true
+        );
 
         // stockpile needs special treatment - is not referenceable.
         if (Scribe.mode == LoadSaveMode.Saving)
@@ -692,6 +1013,7 @@ public sealed class Trigger_Threshold : Trigger
             Ops.Equals => count == targetCount,
             Ops.HigherThan => count <= targetCount,
             Ops.NotEquals => count != targetCount,
+            Ops.NoThreshold => false,
             _ => null,
         };
 
@@ -741,6 +1063,7 @@ public sealed class Trigger_Threshold : Trigger
             // count == targetCount must move away from target but direction is arbitrary;
             // default to Increase, mirroring LowerThan's bias toward accumulation.
             Ops.NotEquals => count == targetCount ? Directive.Increase : Directive.Hold,
+            Ops.NoThreshold => Directive.Increase,
             _ => null,
         };
 

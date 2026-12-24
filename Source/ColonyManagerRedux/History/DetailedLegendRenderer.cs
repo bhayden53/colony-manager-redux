@@ -1,6 +1,6 @@
 // DetailedLegendRenderer.cs
 // Copyright Karel Kroeze, 2020-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 using ilyvion.Laboratory.UI;
 using static ColonyManagerRedux.Constants;
@@ -72,40 +72,99 @@ public class DetailedLegendRenderer : IExposable
     private readonly List<History.Chapter> _tmpChaptersOrdered = [];
 
     /// <summary>
+    /// Filters the chapters down to those with a positive (or negative, when
+    /// <paramref name="negativeOnly"/>) value in the shown period, ordered by their last value
+    /// (times the sign), descending.
+    /// </summary>
+    internal static List<T> SelectLegendChapters<T>(
+        IEnumerable<T> chapters,
+        Func<T, IEnumerable<int>> countsInPeriod,
+        Func<T, int> last,
+        bool positiveOnly,
+        bool negativeOnly
+    )
+    {
+        var sign = negativeOnly ? -1 : 1;
+        return
+        [
+            .. chapters
+                .Where(chapter => !positiveOnly || countsInPeriod(chapter).Any(i => i > 0))
+                .Where(chapter => !negativeOnly || countsInPeriod(chapter).Any(i => i < 0))
+                .OrderByDescending(chapter => Utilities.ApplySign(last(chapter), sign)),
+        ];
+    }
+
+    /// <summary>
+    /// The value a full bar represents: the explicit <paramref name="explicitMax"/> if given,
+    /// else the largest true maximum when max markers are drawn, else the first chapter's last
+    /// value (times the sign). Zero when there is nothing to base it on.
+    /// </summary>
+    internal static float ComputeLegendMax(
+        int? explicitMax,
+        bool drawMaxMarkers,
+        IEnumerable<int> trueMaxes,
+        int? firstLast,
+        int sign
+    )
+    {
+        if (explicitMax.HasValue)
+        {
+            return explicitMax.Value;
+        }
+
+        if (drawMaxMarkers)
+        {
+            var any = false;
+            var largest = int.MinValue;
+            foreach (var trueMax in trueMaxes)
+            {
+                any = true;
+                largest = Math.Max(largest, trueMax);
+            }
+            return any ? largest : 0;
+        }
+
+        return firstLast is { } last ? Utilities.ApplySign(last, sign) : 0;
+    }
+
+    /// <summary>
+    /// The fraction of a bar to fill for <paramref name="count"/>, in [0, 1]. Zero when the
+    /// <paramref name="denominator"/> is not positive.
+    /// </summary>
+    internal static float BarFraction(int count, int sign, float denominator) =>
+        denominator > 0 ? Mathf.Clamp01(Utilities.ApplySign(count, sign) / denominator) : 0f;
+
+    /// <summary>
     /// Draws the detailed legend for the given history, with options for filtering and display.
     /// </summary>
     /// <param name="history">The history to render the legend for.</param>
     /// <param name="canvas">The rectangle in which to draw.</param>
-    /// <param name="scrollPos">Reference to the scroll position.</param>
+    /// <param name="scrollViewStatus">The legend's scroll view state.</param>
     /// <param name="max">Optional maximum value for scaling bars.</param>
     /// <param name="positiveOnly">Whether to show only positive chapters.</param>
     /// <param name="negativeOnly">Whether to show only negative chapters.</param>
     public void DrawDetailedLegend(
         History history,
         Rect canvas,
-        ref Vector2 scrollPos,
+        ScrollViewStatus scrollViewStatus,
         int? max,
         bool positiveOnly = false,
         bool negativeOnly = false
     )
     {
-        if (history == null)
-        {
-            throw new ArgumentNullException(nameof(history));
-        }
+        ArgumentNullException.ThrowIfNull(history);
 
         // set sign
         var sign = negativeOnly ? -1 : 1;
 
         _tmpChaptersOrdered.AddRange(
-            history
-                ._chapters.Where(chapter =>
-                    !positiveOnly || chapter.counts[(int)history.PeriodShown].Any(i => i > 0)
-                )
-                .Where(chapter =>
-                    !negativeOnly || chapter.counts[(int)history.PeriodShown].Any(i => i < 0)
-                )
-                .OrderByDescending(chapter => chapter.Last(history.PeriodShown).count * sign)
+            SelectLegendChapters(
+                history._chapters,
+                chapter => chapter.counts[(int)history.PeriodShown],
+                chapter => chapter.Last(history.PeriodShown).count,
+                positiveOnly,
+                negativeOnly
+            )
         );
         using var _clear = new DoOnDispose(_tmpChaptersOrdered.Clear);
 
@@ -119,7 +178,7 @@ public class DetailedLegendRenderer : IExposable
             GUI.DrawTexture(canvas.ContractedBy(Margin), Resources.SlightlyDarkBackground);
             IlyvionWidgets.Label(
                 canvas,
-                "ColonyManagerRedux.History.NoChapters".Translate(),
+                LanguageData.History.NoChapters,
                 TextAnchor.MiddleCenter,
                 color: Color.grey
             );
@@ -127,14 +186,13 @@ public class DetailedLegendRenderer : IExposable
         }
 
         // max
-        float _max =
-            max
-            ?? (
-                DrawMaxMarkers
-                    ? _tmpChaptersOrdered.Max(chapter => chapter.TrueMax)
-                    : _tmpChaptersOrdered.FirstOrDefault()?.Last(history.PeriodShown).count * sign
-            )
-            ?? 0;
+        var _max = ComputeLegendMax(
+            max,
+            DrawMaxMarkers,
+            _tmpChaptersOrdered.Select(chapter => chapter.TrueMax),
+            _tmpChaptersOrdered.FirstOrDefault()?.Last(history.PeriodShown).count,
+            sign
+        );
 
         // cell height
         var height = 30f;
@@ -144,16 +202,15 @@ public class DetailedLegendRenderer : IExposable
         var n = _tmpChaptersOrdered.Count;
 
         // scrolling region
-        var viewRect = canvas;
-        viewRect.height = n * height;
-        if (viewRect.height > canvas.height)
+        if (n * height > canvas.height)
         {
-            viewRect.width -= 16f + Margin;
             canvas.width -= Margin;
             canvas.height -= 1f;
         }
 
-        Widgets.BeginScrollView(canvas, ref scrollPos, viewRect);
+        using var scrollView = GUIScope.ScrollView(canvas, scrollViewStatus);
+        scrollView.Height = n * height;
+        var viewRect = scrollView.ViewRect;
         for (var i = 0; i < n; i++)
         {
             var chapter = _tmpChaptersOrdered[i];
@@ -169,7 +226,7 @@ public class DetailedLegendRenderer : IExposable
                 height
             );
 
-            if (row.yMax < scrollPos.y || row.y > scrollPos.y + canvas.height)
+            if (scrollView.CanCull(row.height, row.y))
             {
                 continue;
             }
@@ -191,17 +248,11 @@ public class DetailedLegendRenderer : IExposable
             var barBox = bar.ContractedBy((height - barHeight) / 2f);
             var barFill = barBox.ContractedBy(2f);
             var maxWidth = barFill.width;
-            if (MaxPerChapter)
-            {
-                barFill.width *=
-                    chapter.Last(history.PeriodShown).count * sign / (float)chapter.TrueMax;
-            }
-            else
-            {
-                barFill.width *= chapter.Last(history.PeriodShown).count * sign / _max;
-            }
-
-            GUI.BeginGroup(viewRect);
+            barFill.width *= BarFraction(
+                chapter.Last(history.PeriodShown).count,
+                sign,
+                MaxPerChapter ? chapter.TrueMax : _max
+            );
 
             // if DrawIcons and a thing is set, draw the icon.
             var thing = chapter.ThingDefCount.thingDef;
@@ -214,12 +265,11 @@ public class DetailedLegendRenderer : IExposable
                 // draw counts in upper left corner
                 if (DrawCounts)
                 {
-                    Utilities.LabelOutline(
+                    IlyvionWidgets.LabelOutline(
                         icon,
                         chapter.ThingDefCount.count.ToString(CultureInfo.InvariantCulture),
                         null,
                         TextAnchor.UpperLeft,
-                        0f,
                         GameFont.Tiny,
                         Color.white,
                         Color.black
@@ -231,7 +281,9 @@ public class DetailedLegendRenderer : IExposable
             if (DrawMaxMarkers)
             {
                 var ghostBarFill = barFill;
-                ghostBarFill.width = MaxPerChapter ? maxWidth : maxWidth * (chapter.TrueMax / _max);
+                ghostBarFill.width = MaxPerChapter
+                    ? maxWidth
+                    : maxWidth * BarFraction(chapter.TrueMax, 1, _max);
                 GUI.color = new Color(1f, 1f, 1f, .2f);
                 GUI.DrawTexture(ghostBarFill, chapter.Texture); // coloured texture
                 GUI.color = Color.white;
@@ -249,7 +301,7 @@ public class DetailedLegendRenderer : IExposable
                     chapter.label
                     + ": "
                     + Utils.FormatCount(
-                        chapter.Last(history.PeriodShown).count * sign,
+                        Utilities.ApplySign(chapter.Last(history.PeriodShown).count, sign),
                         chapter.ChapterSuffix ?? history.YAxisSuffix
                     );
 
@@ -271,15 +323,15 @@ public class DetailedLegendRenderer : IExposable
                 // x offset
                 var xOffset = DrawIcons && thing != null ? height + (Margin * 2) : Margin * 2;
 
-                Utilities.LabelOutline(
+                IlyvionWidgets.LabelOutline(
                     rowInfoRect,
                     info,
                     null,
                     TextAnchor.MiddleLeft,
-                    xOffset,
                     GameFont.Tiny,
                     Color.white,
-                    Color.black
+                    Color.black,
+                    xOffset
                 );
             }
 
@@ -301,14 +353,12 @@ public class DetailedLegendRenderer : IExposable
             var tooltip =
                 $"{chapter.label}: "
                 + Utils.FormatCount(
-                    Mathf.Abs(chapter.Last(history.PeriodShown).count),
+                    Utilities.SafeAbs(chapter.Last(history.PeriodShown).count),
                     chapter.ChapterSuffix ?? history.YAxisSuffix
                 )
                 + "\n\n"
-                + "ColonyManagerRedux.History.ClickToEnable".Translate(
-                    shown
-                        ? "ColonyManagerRedux.History.Hide".Translate()
-                        : "ColonyManagerRedux.History.Show".Translate(),
+                + LanguageData.History.ClickToEnable(
+                    shown ? LanguageData.History.Hide : LanguageData.History.Show,
                     labelTooltip
                 );
             TooltipHandler.TipRegion(row, tooltip);
@@ -339,11 +389,7 @@ public class DetailedLegendRenderer : IExposable
             {
                 GUI.DrawTexture(row.ContractedBy(1f), Resources.SlightlyDarkBackground);
             }
-
-            GUI.EndGroup();
         }
-
-        Widgets.EndScrollView();
     }
 
     /// <inheritdoc/>
@@ -352,7 +398,7 @@ public class DetailedLegendRenderer : IExposable
         Scribe_Values.Look(ref _drawIcons, "drawIcons", true);
         Scribe_Values.Look(ref _drawCounts, "drawCounts", true);
         Scribe_Values.Look(ref _drawInfoInBar, "drawInfoInBar");
-        Scribe_Values.Look(ref _drawMaxMarkers, "drawMaxMarkers", true);
+        Scribe_Values.Look(ref _drawMaxMarkers, "drawMaxMarkers");
         Scribe_Values.Look(ref _maxPerChapter, "maxPerChapter");
     }
 }

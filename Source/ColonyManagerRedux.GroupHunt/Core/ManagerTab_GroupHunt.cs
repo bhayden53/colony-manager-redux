@@ -283,91 +283,15 @@ internal sealed class ManagerTab_GroupHunt(Manager manager) : ManagerTab<Manager
         return sb.ToString();
     }
 
-    private readonly List<PawnKindDef> _tmpPawnKinds = [];
-
-    public float DrawAnimalShortcuts(Vector2 pos, float width)
-    {
-        using var _ = new DoOnDispose(_tmpPawnKinds.Clear);
-
-        var start = pos;
-
-        var allowedAnimals = SelectedGroupHuntJob.AllowedAnimals;
-        var allAnimals = SelectedGroupHuntJob.AllAnimals;
-
-        // Toggle all
-        var rowRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
-        DrawShortcutToggle(
-            allAnimals,
-            allowedAnimals,
+    public float DrawAnimalShortcuts(Vector2 pos, float width) =>
+        DrawShortcutRows(
+            pos,
+            width,
+            SelectedGroupHuntJob.AllAnimals,
+            SelectedGroupHuntJob.AllowedAnimals,
             (a, v) => SelectedGroupHuntJob.SetAnimalAllowed(a, v),
-            rowRect,
-            "ColonyManagerRedux.Shortcuts.All",
-            null
+            ManagerTab_Hunting._animalShortcuts
         );
-
-        // Toggle predators
-        rowRect.y += ListEntryHeight;
-        _tmpPawnKinds.Clear();
-        _tmpPawnKinds.AddRange(allAnimals.Where(a => a.RaceProps.predator));
-        DrawShortcutToggle(
-            _tmpPawnKinds,
-            allowedAnimals,
-            (a, v) => SelectedGroupHuntJob.SetAnimalAllowed(a, v),
-            rowRect,
-            "ColonyManagerRedux.Hunting.Predators",
-            "ColonyManagerRedux.Hunting.Predators.Tip"
-        );
-
-        // Aggressive animals
-        rowRect.y += ListEntryHeight;
-        _tmpPawnKinds.Clear();
-        _tmpPawnKinds.AddRange(allAnimals.Where(a => a.RaceProps.manhunterOnDamageChance >= 0.05));
-        DrawShortcutToggle(
-            _tmpPawnKinds,
-            allowedAnimals,
-            (a, v) => SelectedGroupHuntJob.SetAnimalAllowed(a, v),
-            rowRect,
-            "ColonyManagerRedux.Hunting.Aggressive",
-            "ColonyManagerRedux.Hunting.Aggressive.Tip"
-        );
-
-        // Herd animals
-        rowRect.y += ListEntryHeight;
-        _tmpPawnKinds.Clear();
-        _tmpPawnKinds.AddRange(allAnimals.Where(a => a.RaceProps.herdAnimal));
-        DrawShortcutToggle(
-            _tmpPawnKinds,
-            allowedAnimals,
-            (a, v) => SelectedGroupHuntJob.SetAnimalAllowed(a, v),
-            rowRect,
-            "ColonyManagerRedux.Hunting.HerdAnimals",
-            "ColonyManagerRedux.Hunting.HerdAnimals.Tip"
-        );
-
-        // Exploding animals
-        _tmpPawnKinds.Clear();
-        _tmpPawnKinds.AddRange(
-            allAnimals.Where(a =>
-                a.RaceProps.deathAction.workerClass == typeof(DeathActionWorker_SmallExplosion)
-                || a.RaceProps.deathAction.workerClass == typeof(DeathActionWorker_BigExplosion)
-            )
-        );
-
-        if (_tmpPawnKinds.Count > 0)
-        {
-            rowRect.y += ListEntryHeight;
-            DrawShortcutToggle(
-                _tmpPawnKinds,
-                allowedAnimals,
-                (a, v) => SelectedGroupHuntJob.SetAnimalAllowed(a, v),
-                rowRect,
-                "ColonyManagerRedux.Hunting.Exploding",
-                "ColonyManagerRedux.Hunting.Exploding.Tip"
-            );
-        }
-
-        return rowRect.yMax - start.y;
-    }
 
     public float DrawHuntingGrounds(ManagerJob_GroupHunt job, Vector2 pos, float width)
     {

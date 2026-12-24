@@ -19,18 +19,28 @@
         <xpath>Defs/ColonyManagerRedux.ManagerDef[defName="CM_ForestryManager"]/jobComps</xpath>
         <value>
             <li Class="ColonyManagerRedux.AAAA.Core.CompProperties_AAAAManagerJob">
+                <allAreasSectionColumn>Forestry.Options</allAreasSectionColumn>
+                <allAreasAfterSection>JobType</allAreasAfterSection>
                 <fields>
                     <li>
                         <sectionColumn>Forestry.Options</sectionColumn>
                         <section>ClearArea</section>
                         <jobAreaFieldName>ClearAreas</jobAreaFieldName>
                         <scribeLabelPrefix>clearAreas</scribeLabelPrefix>
+                        <showIfFieldWithName>_type</showIfFieldWithName>
+                        <showIfFieldValue>ClearArea</showIfFieldValue>
+                        <toggleLabelKey>ColonyManagerRedux.AAAA.UseEvacuation.Forestry.ClearAreas</toggleLabelKey>
+                        <toggleTooltipKey>ColonyManagerRedux.AAAA.UseEvacuation.Forestry.ClearAreas.Tip</toggleTooltipKey>
                     </li>
                     <li>
                         <sectionColumn>Forestry.Options</sectionColumn>
                         <section>LoggingArea</section>
                         <jobAreaFieldName>LoggingArea</jobAreaFieldName>
                         <scribeLabelPrefix>loggingArea</scribeLabelPrefix>
+                        <showIfFieldWithName>_type</showIfFieldWithName>
+                        <showIfFieldValue>Logging</showIfFieldValue>
+                        <toggleLabelKey>ColonyManagerRedux.AAAA.UseEvacuation.Forestry.LoggingArea</toggleLabelKey>
+                        <toggleTooltipKey>ColonyManagerRedux.AAAA.UseEvacuation.Forestry.LoggingArea.Tip</toggleTooltipKey>
                     </li>
                 </fields>
             </li>
@@ -40,6 +50,8 @@
         <xpath>Defs/ColonyManagerRedux.ManagerDef[defName="CM_LivestockManager"]/jobComps</xpath>
         <value>
             <li Class="ColonyManagerRedux.AAAA.Core.CompProperties_AAAAManagerJob">
+                <allAreasSectionColumn>Livestock.Options</allAreasSectionColumn>
+                <allAreasAfterSection>AreaRestrictions</allAreasAfterSection>
                 <fields>
                     <li>
                         <sectionColumn>Livestock.Options</sectionColumn>
@@ -47,6 +59,8 @@
                         <jobAreaFieldName>TameArea</jobAreaFieldName>
                         <scribeLabelPrefix>tameArea</scribeLabelPrefix>
                         <hideIfFieldWithNameIsFalse>TryTameMore</hideIfFieldWithNameIsFalse>
+                        <toggleLabelKey>ColonyManagerRedux.AAAA.UseEvacuation.Livestock.TameArea</toggleLabelKey>
+                        <toggleTooltipKey>ColonyManagerRedux.AAAA.UseEvacuation.Livestock.TameArea.Tip</toggleTooltipKey>
                     </li>
                     <li>
                         <sectionColumn>Livestock.Options</sectionColumn>
@@ -54,6 +68,7 @@
                         <jobAreaFieldName>RestrictArea</jobAreaFieldName>
                         <scribeLabelPrefix>restrictArea</scribeLabelPrefix>
                         <hideIfFieldWithNameIsFalse>RestrictToArea</hideIfFieldWithNameIsFalse>
+                        <hideIfFieldWithNameIsTrue>AnimalsCannotBeRestricted</hideIfFieldWithNameIsTrue>
                         <toggleLabelKey>ColonyManagerRedux.AAAA.UseEvacuation.Livestock.RestrictArea</toggleLabelKey>
                         <toggleTooltipKey>ColonyManagerRedux.AAAA.UseEvacuation.Livestock.RestrictArea.Tip</toggleTooltipKey>
                     </li>
@@ -63,6 +78,7 @@
                         <jobAreaFieldName>CullingArea</jobAreaFieldName>
                         <scribeLabelPrefix>cullingArea</scribeLabelPrefix>
                         <hideIfFieldWithNameIsFalse>SendToCullingArea</hideIfFieldWithNameIsFalse>
+                        <hideIfFieldWithNameIsTrue>AnimalsCannotBeRestricted</hideIfFieldWithNameIsTrue>
                         <toggleLabelKey>ColonyManagerRedux.AAAA.UseEvacuation.Livestock.CullingArea</toggleLabelKey>
                         <toggleTooltipKey>ColonyManagerRedux.AAAA.UseEvacuation.Livestock.CullingArea.Tip</toggleTooltipKey>
                     </li>
@@ -72,6 +88,7 @@
                         <jobAreaFieldName>MilkArea</jobAreaFieldName>
                         <scribeLabelPrefix>milkArea</scribeLabelPrefix>
                         <hideIfFieldWithNameIsFalse>SendToMilkingArea</hideIfFieldWithNameIsFalse>
+                        <hideIfFieldWithNameIsTrue>AnimalsCannotBeRestricted</hideIfFieldWithNameIsTrue>
                         <toggleLabelKey>ColonyManagerRedux.AAAA.UseEvacuation.Livestock.MilkArea</toggleLabelKey>
                         <toggleTooltipKey>ColonyManagerRedux.AAAA.UseEvacuation.Livestock.MilkArea.Tip</toggleTooltipKey>
                     </li>
@@ -81,6 +98,7 @@
                         <jobAreaFieldName>ShearArea</jobAreaFieldName>
                         <scribeLabelPrefix>shearArea</scribeLabelPrefix>
                         <hideIfFieldWithNameIsFalse>SendToShearingArea</hideIfFieldWithNameIsFalse>
+                        <hideIfFieldWithNameIsTrue>AnimalsCannotBeRestricted</hideIfFieldWithNameIsTrue>
                         <toggleLabelKey>ColonyManagerRedux.AAAA.UseEvacuation.Livestock.ShearArea</toggleLabelKey>
                         <toggleTooltipKey>ColonyManagerRedux.AAAA.UseEvacuation.Livestock.ShearArea.Tip</toggleTooltipKey>
                     </li>
@@ -90,6 +108,7 @@
                         <jobAreaFieldName>TrainingArea</jobAreaFieldName>
                         <scribeLabelPrefix>trainingArea</scribeLabelPrefix>
                         <hideIfFieldWithNameIsFalse>SendToTrainingArea</hideIfFieldWithNameIsFalse>
+                        <hideIfFieldWithNameIsTrue>AnimalsCannotBeRestricted</hideIfFieldWithNameIsTrue>
                         <toggleLabelKey>ColonyManagerRedux.AAAA.UseEvacuation.Livestock.TrainingArea</toggleLabelKey>
                         <toggleTooltipKey>ColonyManagerRedux.AAAA.UseEvacuation.Livestock.TrainingArea.Tip</toggleTooltipKey>
                     </li>
@@ -99,6 +118,7 @@
                         <jobAreaFieldName>TrainedArea</jobAreaFieldName>
                         <scribeLabelPrefix>trainedArea</scribeLabelPrefix>
                         <hideIfFieldWithNameIsFalse>SendToTrainedArea</hideIfFieldWithNameIsFalse>
+                        <hideIfFieldWithNameIsTrue>AnimalsCannotBeRestricted</hideIfFieldWithNameIsTrue>
                         <toggleLabelKey>ColonyManagerRedux.AAAA.UseEvacuation.Livestock.TrainedArea</toggleLabelKey>
                         <toggleTooltipKey>ColonyManagerRedux.AAAA.UseEvacuation.Livestock.TrainedArea.Tip</toggleTooltipKey>
                     </li>

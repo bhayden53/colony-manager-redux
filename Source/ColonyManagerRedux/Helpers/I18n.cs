@@ -1,6 +1,6 @@
 ﻿// I18n.cs
 // Copyright Karel Kroeze, 2020-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2025 Alexander Krivács Schrøder
 
 namespace ColonyManagerRedux;
 
@@ -16,7 +16,7 @@ public static class I18n
     /// <param name="aggression">The aggression value.</param>
     /// <returns>The formatted and translated aggressiveness string.</returns>
     public static string Aggressiveness(float aggression) =>
-        "ColonyManagerRedux.Info.Aggressiveness".Translate(
+        LanguageData.Info.Aggressiveness(
             aggression >= .1f
                 ? aggression.ToStringPercent().Colorize(Color.red)
                 : aggression.ToStringPercent()
@@ -27,8 +27,7 @@ public static class I18n
     /// </summary>
     /// <param name="label">The label to include in the yield string.</param>
     /// <returns>The formatted and translated yield string.</returns>
-    public static string YieldOne(string label) =>
-        $"{"ColonyManagerRedux.Info.Yield".Translate()} {label}";
+    public static string YieldOne(string label) => $"{LanguageData.Info.Yield} {label}";
 
     /// <summary>
     /// Gets a translated yield string for multiple labels.
@@ -36,7 +35,7 @@ public static class I18n
     /// <param name="labels">The labels to include in the yield string.</param>
     /// <returns>The formatted and translated yield string.</returns>
     public static string YieldMany(IEnumerable<string> labels) =>
-        $"{"ColonyManagerRedux.Info.Yield".Translate()}\n{labels.ToLineList(" - ")}";
+        $"{LanguageData.Info.Yield}\n{labels.ToLineList(" - ")}";
 
     /// <summary>
     /// Gets a translated yield string for a ThingDef and yield value.
@@ -56,10 +55,7 @@ public static class I18n
     /// <returns>The translated and formatted action text.</returns>
     public static string ActionText(this DesignationDef designationDef)
     {
-        if (designationDef == null)
-        {
-            throw new ArgumentNullException(nameof(designationDef));
-        }
+        ArgumentNullException.ThrowIfNull(designationDef);
 
         // Of course these can't just all be named the same as their defName. 🙄
         return (

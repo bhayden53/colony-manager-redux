@@ -1,5 +1,5 @@
 // ManagerTab_Logs.cs
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2025 Alexander Krivács Schrøder
 
 using ilyvion.Laboratory.Extensions;
 using ilyvion.Laboratory.UI;
@@ -36,8 +36,74 @@ internal sealed partial class ManagerTab_Logs(Manager manager)
 
     protected override void PostSelect() => selectedLog = null;
 
+    /// <summary>
+    /// The logs to list, newest first: only those matching <paramref name="forSelectedJob"/>
+    /// when one is given, and without the ones that did no work unless
+    /// <paramref name="showNoWork"/>.
+    /// </summary>
+    internal static IEnumerable<T> VisibleLogs<T>(
+        IEnumerable<T> logsOldestFirst,
+        Func<T, bool>? forSelectedJob,
+        bool showNoWork,
+        Func<T, bool> workDone
+    )
+    {
+        var logs = logsOldestFirst;
+        if (forSelectedJob != null)
+        {
+            logs = logs.Where(forSelectedJob);
+        }
+        return logs.Reverse().Where(l => showNoWork || workDone(l));
+    }
+
+    /// <returns>
+    /// The dialog that confirms purging the history of every job on this map, or null if the
+    /// map has no jobs.
+    /// </returns>
+    internal Dialog_Confirm? RequestPurgeAllHistory() =>
+        Manager.JobTracker.HasNoJobs
+            ? null
+            : new Dialog_Confirm(LanguageData.History.PurgeAll.Confirm, PurgeAllHistory);
+
+    private void PurgeAllHistory()
+    {
+        Manager.PurgeHistory();
+        Messages.Message(
+            LanguageData.History.PurgeAll.Done,
+            MessageTypeDefOf.TaskCompletion,
+            historical: false
+        );
+    }
+
+    private void DrawPurgeAllHistoryButton(Rect rect)
+    {
+        var hasJobs = !Manager.JobTracker.HasNoJobs;
+        if (
+            IlyvionWidgets.DisableableButtonText(
+                rect,
+                LanguageData.History.PurgeAll.Self,
+                enabled: hasJobs
+            )
+        )
+        {
+            var dialog = RequestPurgeAllHistory();
+            if (dialog != null)
+            {
+                Find.WindowStack.Add(dialog);
+            }
+        }
+        TooltipHandler.TipRegion(
+            rect,
+            hasJobs ? LanguageData.History.PurgeAll.Tip : LanguageData.History.PurgeAll.NoJobs.Tip
+        );
+    }
+
     protected override void DoMainContent(Rect rect)
     {
+        var buttonRect = new Rect(rect.x, rect.yMax - ListEntryHeight, rect.width, ListEntryHeight);
+        rect.height -= ListEntryHeight + Margin;
+        DrawPurgeAllHistoryButton(buttonRect);
+
         Widgets.DrawMenuSection(rect);
 
         using var scrollView = GUIScope.ScrollView(rect, _logListScrollViewStatus);
@@ -46,15 +112,14 @@ internal sealed partial class ManagerTab_Logs(Manager manager)
         var cur = Vector2.zero;
         var i = 0;
 
-        var logs = Manager.Logs();
-        if (Selected != null)
-        {
-            logs = logs.Where(l => l.IsForJob(Selected));
-        }
-
-        var logSettings = ManagerSettings;
+        var selectedJob = Selected;
         foreach (
-            var log in logs.Reverse().Where(l => logSettings.ShowLogsWithNoWorkDone || l.WorkDone)
+            var log in VisibleLogs(
+                Manager.Logs(),
+                selectedJob == null ? null : l => l.IsForJob(selectedJob),
+                ManagerSettings.ShowLogsWithNoWorkDone,
+                l => l.WorkDone
+            )
         )
         {
             var isSelectedLog = selectedLog == log;
@@ -161,7 +226,7 @@ internal sealed partial class ManagerTab_Logs(Manager manager)
         {
             IlyvionWidgets.Label(
                 rect,
-                "ColonyManagerRedux.Logs.NoLogs".Translate(),
+                LanguageData.Logs.NoLogs,
                 TextAnchor.MiddleCenter,
                 color: Color.gray
             );
@@ -221,10 +286,7 @@ internal sealed partial class ManagerTab_Logs(Manager manager)
                 {
                     log.GoToJobTab();
                 }
-                TooltipHandler.TipRegion(
-                    iconRect,
-                    "ColonyManagerRedux.Common.GoToJob".Translate(log.JobLabel)
-                );
+                TooltipHandler.TipRegion(iconRect, LanguageData.Common.GoToJob(log.JobLabel));
             }
             else
             {
@@ -232,10 +294,7 @@ internal sealed partial class ManagerTab_Logs(Manager manager)
                 GUI.DrawTexture(iconRect, tab.Def.icon);
                 TooltipHandler.TipRegion(
                     iconRect,
-                    tab.Label
-                        + "ColonyManagerRedux.Common.TabDisabledBecause".Translate(
-                            tab.DisabledReason
-                        )
+                    DisabledTabTooltip.Text(tab.Label, tab.DisabledReason)
                 );
             }
         }
@@ -243,21 +302,16 @@ internal sealed partial class ManagerTab_Logs(Manager manager)
         {
             using var color = GUIScope.Color(Color.gray);
             GUI.DrawTexture(iconRect, log.Icon);
-            TooltipHandler.TipRegion(
-                iconRect,
-                "ColonyManagerRedux.Logs.JobDoesNotExist".Translate()
-            );
+            TooltipHandler.TipRegion(iconRect, LanguageData.Logs.JobDoesNotExist);
         }
 
         // draw label
         IlyvionWidgets.Label(headerLabelRect, headerLabel, null, TextAnchor.UpperLeft);
         TooltipHandler.TipRegion(
             headerLabelRect,
-            "ColonyManagerRedux.Logs.ClickToExpandCollapse".Translate(
+            LanguageData.Logs.ClickToExpandCollapse(
                 (
-                    isSelectedLog
-                        ? "ColonyManagerRedux.Logs.Collapse"
-                        : "ColonyManagerRedux.Logs.Expand"
+                    isSelectedLog ? LanguageData.Keys.Logs.Collapse : LanguageData.Keys.Logs.Expand
                 ).Translate()
             )
         );
@@ -265,11 +319,9 @@ internal sealed partial class ManagerTab_Logs(Manager manager)
         IlyvionWidgets.Label(dateLabelRect, dateLabel, null, TextAnchor.UpperLeft);
         TooltipHandler.TipRegion(
             dateLabelRect,
-            "ColonyManagerRedux.Logs.ClickToExpandCollapse".Translate(
+            LanguageData.Logs.ClickToExpandCollapse(
                 (
-                    isSelectedLog
-                        ? "ColonyManagerRedux.Logs.Collapse"
-                        : "ColonyManagerRedux.Logs.Expand"
+                    isSelectedLog ? LanguageData.Keys.Logs.Collapse : LanguageData.Keys.Logs.Expand
                 ).Translate()
             )
         );
@@ -315,7 +367,7 @@ internal sealed partial class ManagerTab_Logs(Manager manager)
         });
 
         // draw label
-        var selectToFilter = "ColonyManagerRedux.Logs.SelectToFilterLogsByJob".Translate();
+        var selectToFilter = LanguageData.Logs.SelectToFilterLogsByJob;
         IlyvionWidgets.Label(labelRect, label, selectToFilter, TextAnchor.UpperLeft);
 
         if (tab.Enabled)
@@ -331,8 +383,7 @@ internal sealed partial class ManagerTab_Logs(Manager manager)
             GUI.DrawTexture(iconRect, tab.Def.icon);
             TooltipHandler.TipRegion(
                 iconRect,
-                tab.Label
-                    + "ColonyManagerRedux.Common.TabDisabledBecause".Translate(tab.DisabledReason)
+                DisabledTabTooltip.Text(tab.Label, tab.DisabledReason)
             );
         }
 

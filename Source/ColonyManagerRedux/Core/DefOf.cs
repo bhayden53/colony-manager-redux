@@ -26,6 +26,7 @@ internal static class ManagerThingDefOf
 internal static class ManagerWorkTypeDefOf
 {
     public static WorkTypeDef Managing;
+    public static WorkTypeDef ManagedTrading;
 
     static ManagerWorkTypeDefOf()
     {
@@ -89,5 +90,21 @@ internal static class ManagerMainButtonDefOf
     static ManagerMainButtonDefOf()
     {
         DefOfHelper.EnsureInitializedInCtor(typeof(ManagerMainButtonDefOf));
+    }
+}
+
+[DefOf]
+internal static class ManagerConceptDefOf
+{
+    public static ConceptDef CMR_ManagerWindow;
+    public static ConceptDef CMR_ManagerTabs;
+    public static ConceptDef CMR_JobSetup;
+    public static ConceptDef CMR_ManagingWork;
+    public static ConceptDef CMR_Thresholds;
+    public static ConceptDef CMR_JobPriorities;
+
+    static ManagerConceptDefOf()
+    {
+        DefOfHelper.EnsureInitializedInCtor(typeof(ManagerConceptDefOf));
     }
 }

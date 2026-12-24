@@ -1,7 +1,8 @@
 ﻿// History.cs
 // Copyright Karel Kroeze, 2020-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
+using System.Text;
 using ilyvion.Laboratory.UI;
 using static ColonyManagerRedux.Constants;
 
@@ -21,7 +22,7 @@ public partial class History : IExposable
     /// <summary>
     /// Gets an array of all possible <see cref="Period"/> values.
     /// </summary>
-    public static readonly Period[] Periods = (Period[])Enum.GetValues(typeof(Period));
+    public static readonly Period[] Periods = Enum.GetValues<Period>();
 
     internal const int EntriesPerInterval = 100;
 
@@ -63,6 +64,13 @@ public partial class History : IExposable
         get => _drawOptions;
         set => _drawOptions = value;
     }
+
+    /// <summary>
+    /// Gets or sets whether the options menu offers only copying the plotted values as CSV,
+    /// without the period label next to it, for plots whose period is picked elsewhere.
+    /// </summary>
+    public bool CopyOnlyOptions { get; set; }
+
     private bool _drawTargetLine = true;
 
     /// <summary>
@@ -99,6 +107,33 @@ public partial class History : IExposable
     // each chapter holds the history for all periods.
     internal List<Chapter> _chapters = [];
 
+    /// <summary>
+    /// The number of chapters (series) this history is currently recording.
+    /// </summary>
+    public int ChapterCount => _chapters.Count;
+
+    // Lazily built lookup from ThingDef to chapter for Update/UpdateThingCountAndMax, so those
+    // hot paths don't do an O(n) Find per value. Not scribed; rebuilt on first access after
+    // being invalidated by anything that changes _chapters' contents.
+    private Dictionary<ThingDef, Chapter> ChaptersByThingDef
+    {
+        get
+        {
+            if (field == null || field.Count == 0)
+            {
+                field = [];
+                foreach (var chapter in _chapters)
+                {
+                    if (chapter.ThingDefCount.thingDef != null)
+                    {
+                        field[chapter.ThingDefCount.thingDef] = chapter;
+                    }
+                }
+            }
+            return field;
+        }
+    }
+
     // for scribe.
     /// <summary>
     /// Default constructor for scribing only.
@@ -133,21 +168,19 @@ public partial class History : IExposable
     /// <param name="colors">Optional colors for each chapter.</param>
     public History(HistoryLabel[] labels, Color[]? colors = null)
     {
-        if (labels == null)
-        {
-            throw new ArgumentNullException(nameof(labels));
-        }
+        ArgumentNullException.ThrowIfNull(labels);
 
-#if DEBUG_HISTORY
-        Log.Message("History created" + string.Join(", ", labels));
-#endif
+        ColonyManagerReduxMod.Instance.LogVerboseMessage(() =>
+            $"History created: {string.Join(", ", labels.Select(l => l.ToString()))}"
+        );
+
         // get range of colors if not set
         // default to white for single line
-        colors ??=
-            labels.Length == 1
-                ? [DefaultLineColor]
-                // rainbow!
-                : HSV_Helper.Range(labels.Length);
+        colors =
+            colors is { Length: > 0 } ? colors
+            : labels.Length == 1 ? [DefaultLineColor]
+            // rainbow!
+            : HSV_Helper.Range(labels.Length);
 
         // create a chapter for each label
         for (var i = 0; i < labels.Length; i++)
@@ -166,18 +199,15 @@ public partial class History : IExposable
     /// <param name="colors">Optional colors for each chapter.</param>
     public History(ThingDefCount[] thingCounts, Color[]? colors = null)
     {
-        if (thingCounts == null)
-        {
-            throw new ArgumentNullException(nameof(thingCounts));
-        }
+        ArgumentNullException.ThrowIfNull(thingCounts);
 
         // get range of colors if not set
         // default to white for single line
-        colors ??=
-            thingCounts.Length == 1
-                ? [Color.white]
-                // rainbow!
-                : HSV_Helper.Range(thingCounts.Length);
+        colors =
+            colors is { Length: > 0 } ? colors
+            : thingCounts.Length == 1 ? [Color.white]
+            // rainbow!
+            : HSV_Helper.Range(thingCounts.Length);
 
         // create a chapter for each label
         for (var i = 0; i < thingCounts.Length; i++)
@@ -228,6 +258,7 @@ public partial class History : IExposable
             // set chapters shown to the newly loaded chapters (instead of the default created empty chapters).
             _chaptersShown.Clear();
             _chaptersShown.AddRange(_chapters);
+            ChaptersByThingDef.Clear();
         }
     }
 
@@ -244,6 +275,36 @@ public partial class History : IExposable
             Period.Day => IntervalPerDay,
             _ => throw new NotImplementedException(),
         };
+
+    /// <summary>
+    /// The shown chapters that have a positive (or, for <paramref name="negativeOnly"/>, negative)
+    /// value in <paramref name="period"/> when filtering, in chapter order.
+    /// </summary>
+    internal static List<Chapter> SelectChaptersToDraw(
+        IEnumerable<Chapter> shown,
+        IReadOnlyList<Chapter> all,
+        Period period,
+        bool positiveOnly,
+        bool negativeOnly
+    ) =>
+        [
+            .. shown
+                .Where(chapter => !positiveOnly || chapter.counts[(int)period].Any(i => i > 0))
+                .Where(chapter => !negativeOnly || chapter.counts[(int)period].Any(i => i < 0))
+                .OrderBy(chapter => IndexOf(all, chapter)),
+        ];
+
+    private static int IndexOf(IReadOnlyList<Chapter> chapters, Chapter chapter)
+    {
+        for (var i = 0; i < chapters.Count; i++)
+        {
+            if (chapters[i] == chapter)
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
 
     private GraphRenderer? graphRenderer;
     private readonly List<Chapter> _tmpChapters = [];
@@ -273,8 +334,8 @@ public partial class History : IExposable
             }),
         ])
         {
-            LegendLabel = "ColonyManagerRedux.History.Legend".Translate(),
-            NoDataLabel = "ColonyManagerRedux.History.NoChapters".Translate(),
+            LegendLabel = LanguageData.History.Legend,
+            NoDataLabel = LanguageData.History.NoChapters,
         };
 
         graphRenderer.DrawInlineLegend = DrawInlineLegend;
@@ -290,10 +351,7 @@ public partial class History : IExposable
 
         // subset chapters
         _tmpChapters.AddRange(
-            _chaptersShown
-                .Where(chapter => !positiveOnly || chapter.counts[(int)PeriodShown].Any(i => i > 0))
-                .Where(chapter => !negativeOnly || chapter.counts[(int)PeriodShown].Any(i => i < 0))
-                .OrderBy(_chapters.IndexOf)
+            SelectChaptersToDraw(_chaptersShown, _chapters, PeriodShown, positiveOnly, negativeOnly)
         );
         using var _ = new DoOnDispose(_tmpChapters.Clear);
 
@@ -322,46 +380,9 @@ public partial class History : IExposable
                 Widgets.DrawHighlightIfMouseover(switchRect);
                 if (Widgets.ButtonImage(switchRect, Resources.Cog))
                 {
-                    var options = Periods
-                        .Select(p => new FloatMenuOption(
-                            "ColonyManagerRedux.History.Period".Translate()
-                                + ": "
-                                + $"ColonyManagerRedux.History.PeriodShown.{p}"
-                                    .Translate()
-                                    .CapitalizeFirst(),
-                            () => PeriodShown = p
-                        ))
-                        .ToList();
-                    // add option to show/hide legend if appropriate.
-                    if (AllowTogglingLegend && _chapters.Count > 1)
-                    {
-                        options.Add(
-                            new FloatMenuOption(
-                                "ColonyManagerRedux.History.ShowHideLegend".Translate(),
-                                delegate
-                                {
-                                    DrawInlineLegend = !DrawInlineLegend;
-                                }
-                            )
-                        );
-                    }
-
-                    options.Add(
-                        new FloatMenuOption(
-                            "ColonyManagerRedux.History.ClearThisJob".Translate(),
-                            delegate
-                            {
-                                Find.WindowStack.Add(
-                                    new Dialog_Confirm(
-                                        "ColonyManagerRedux.History.ClearThisJob.Confirm".Translate(),
-                                        Clear
-                                    )
-                                );
-                            }
-                        )
+                    Find.WindowStack.Add(
+                        new FloatMenu(OptionsMenuOptions(positiveOnly, negativeOnly))
                     );
-
-                    Find.WindowStack.Add(new FloatMenu(options));
                 }
             }
             else
@@ -369,25 +390,14 @@ public partial class History : IExposable
                 GUI.DrawTexture(switchRect, Resources.Cog);
             }
 
-            using var _f = GUIScope.Font(GameFont.Tiny);
-            var periodShown =
-                "ColonyManagerRedux.History.Period".Translate()
-                + ": "
-                + $"ColonyManagerRedux.History.PeriodShown.{PeriodShown}".Translate();
-            var labelSize = Text.CalcSize(periodShown);
-
-            var labelRect = switchRect;
-            labelRect.width = labelSize.x;
-            labelRect.height = labelSize.y;
-            labelRect.x -= Margin + labelRect.width;
-            GUI.color = Color.white;
-            Widgets.Label(labelRect, periodShown);
-
             IlyvionDebugViewSettings.DrawIfUIHelpers(() =>
+                Widgets.DrawRectFast(switchRect, ColorLibrary.Aquamarine.ToTransparent(.5f))
+            );
+
+            if (!CopyOnlyOptions)
             {
-                Widgets.DrawRectFast(switchRect, ColorLibrary.Aquamarine.ToTransparent(.5f));
-                Widgets.DrawRectFast(labelRect, ColorLibrary.Khaki.ToTransparent(.5f));
-            });
+                DrawPeriodLabel(switchRect);
+            }
         }
 
         if (!recordHistoricalData)
@@ -400,13 +410,13 @@ public partial class History : IExposable
             Widgets.DrawRectFast(bgRect, Color.black.ToTransparent(.8f));
             IlyvionWidgets.Label(
                 new(rect) { height = rect.height - 15f },
-                "ColonyManagerRedux.History.HistoryRecordingDisabled".Translate(),
+                LanguageData.History.HistoryRecordingDisabled,
                 TextAnchor.MiddleCenter,
                 GameFont.Medium
             );
             IlyvionWidgets.Label(
                 new(rect) { y = rect.y + 20, height = rect.height - 15f },
-                "(" + "ColonyManagerRedux.History.ClickToEnableHistoryRecording".Translate() + ")",
+                "(" + LanguageData.History.ClickToEnableHistoryRecording + ")",
                 TextAnchor.MiddleCenter,
                 GameFont.Small
             );
@@ -418,6 +428,153 @@ public partial class History : IExposable
             }
         }
     }
+
+    private void DrawPeriodLabel(Rect switchRect)
+    {
+        using var _f = GUIScope.Font(GameFont.Tiny);
+        var periodShown =
+            LanguageData.History.Period + ": " + LanguageData.History.PeriodShown(PeriodShown);
+        var labelSize = Text.CalcSize(periodShown);
+
+        var labelRect = switchRect;
+        labelRect.width = labelSize.x;
+        labelRect.height = labelSize.y;
+        labelRect.x -= Margin + labelRect.width;
+        GUI.color = Color.white;
+        Widgets.Label(labelRect, periodShown);
+
+        IlyvionDebugViewSettings.DrawIfUIHelpers(() =>
+            Widgets.DrawRectFast(labelRect, ColorLibrary.Khaki.ToTransparent(.5f))
+        );
+    }
+
+    /// <summary>
+    /// The options (cog) menu's entries for a plot drawn with <paramref name="positiveOnly"/>
+    /// and <paramref name="negativeOnly"/>.
+    /// </summary>
+    internal List<FloatMenuOption> OptionsMenuOptions(bool positiveOnly, bool negativeOnly)
+    {
+        var copyAsCsv = new FloatMenuOption(
+            LanguageData.History.CopyAsCsv.Self,
+            delegate
+            {
+                GUIUtility.systemCopyBuffer = ToCsv(PeriodShown, positiveOnly, negativeOnly);
+                Messages.Message(
+                    LanguageData.History.CopyAsCsv.Done,
+                    MessageTypeDefOf.TaskCompletion,
+                    false
+                );
+            }
+        );
+        if (CopyOnlyOptions)
+        {
+            return [copyAsCsv];
+        }
+
+        var options = Periods
+            .Select(p => new FloatMenuOption(
+                LanguageData.History.Period
+                    + ": "
+                    + LanguageData.History.PeriodShown(p).CapitalizeFirst(),
+                () => PeriodShown = p
+            ))
+            .ToList();
+        // add option to show/hide legend if appropriate.
+        if (AllowTogglingLegend && _chapters.Count > 1)
+        {
+            options.Add(
+                new FloatMenuOption(
+                    LanguageData.History.ShowHideLegend,
+                    delegate
+                    {
+                        DrawInlineLegend = !DrawInlineLegend;
+                    }
+                )
+            );
+        }
+
+        options.Add(copyAsCsv);
+
+        options.Add(
+            new FloatMenuOption(
+                LanguageData.History.ClearThisJob.Self,
+                delegate
+                {
+                    Find.WindowStack.Add(
+                        new Dialog_Confirm(LanguageData.History.ClearThisJob.Confirm, Clear)
+                    );
+                }
+            )
+        );
+
+        return options;
+    }
+
+    /// <summary>
+    /// The recorded values of every chapter in <paramref name="period"/> as CSV: an entry index
+    /// column, then a column per chapter and a target column per chapter that has targets, with
+    /// one row per entry, oldest first. Shorter chapters are aligned on their newest entry.
+    /// <paramref name="positiveOnly"/> and <paramref name="negativeOnly"/> keep the chapters and
+    /// signs that <see cref="DrawPlot"/> plots for them.
+    /// </summary>
+    internal string ToCsv(Period period, bool positiveOnly = false, bool negativeOnly = false)
+    {
+        var sign = negativeOnly ? -1 : 1;
+        List<(string header, int[] values)> columns = [];
+        foreach (
+            var chapter in SelectChaptersToDraw(
+                _chapters,
+                _chapters,
+                period,
+                positiveOnly,
+                negativeOnly
+            )
+        )
+        {
+            var label = chapter.label.Label;
+            columns.Add((label, chapter.ValuesFor(period, sign)));
+            if (chapter.TargetsFor(period, sign) is { } chapterTargets)
+            {
+                columns.Add(
+                    ((string)LanguageData.History.CopyAsCsv.TargetHeader(label), chapterTargets)
+                );
+            }
+        }
+
+        var rows = columns.Count == 0 ? 0 : columns.Max(c => c.values.Length);
+        var csv = new StringBuilder();
+        _ = csv.Append(CsvField(LanguageData.History.CopyAsCsv.EntryHeader));
+        foreach (var (header, _) in columns)
+        {
+            _ = csv.Append(',').Append(CsvField(header));
+        }
+        _ = csv.Append("\r\n");
+
+        for (var row = 0; row < rows; row++)
+        {
+            _ = csv.Append((row + 1).ToString(CultureInfo.InvariantCulture));
+            foreach (var (_, values) in columns)
+            {
+                _ = csv.Append(',');
+                var index = row - (rows - values.Length);
+                if (index >= 0)
+                {
+                    _ = csv.Append(values[index].ToString(CultureInfo.InvariantCulture));
+                }
+            }
+            _ = csv.Append("\r\n");
+        }
+        return csv.ToString();
+    }
+
+    internal static string CsvField(string value) =>
+        value.IndexOfAny(['"', ',', '\r', '\n']) >= 0
+#if v1_5
+            ? "\"" + value.Replace("\"", "\"\"") + "\""
+#else
+            ? "\"" + value.Replace("\"", "\"\"", StringComparison.Ordinal) + "\""
+#endif
+            : value;
 
     /// <summary>
     /// Clears all recorded historical data (counts, targets, and observed maximums) for every
@@ -432,27 +589,29 @@ public partial class History : IExposable
     }
 
     /// <summary>
-    /// Updates the history with new counts and targets for each chapter.
+    /// Updates the history with new counts and targets for each chapter, joining
+    /// <paramref name="values"/> to chapters by <see cref="ThingDefCountClass.thingDef"/> rather
+    /// than by position, since a chapter's index can drift out of step with the current
+    /// <see cref="ThingDef"/> ordering (e.g. after mods adding/removing power buildings shift
+    /// <c>DefDatabase&lt;ThingDef&gt;</c>'s ordering) even though the chapters themselves survive.
     /// </summary>
     /// <param name="tick">The current tick.</param>
-    /// <param name="counts">The counts and targets for each chapter.</param>
-    public void Update(int tick, params (int count, int target)[] counts)
+    /// <param name="values">The thing def, count and target for each chapter.</param>
+    public void Update(int tick, params (ThingDef thingDef, int count, int target)[] values)
     {
-        if (counts == null)
-        {
-            throw new ArgumentNullException(nameof(counts));
-        }
+        ArgumentNullException.ThrowIfNull(values);
 
-        if (counts.Length != _chapters.Count)
+        foreach (var (thingDef, count, target) in values)
         {
-            ColonyManagerReduxMod.Instance.LogWarning(
-                $"History updated with incorrect number of chapters; got {counts.Length}, expected {_chapters.Count}"
-            );
-        }
+            if (!ChaptersByThingDef.TryGetValue(thingDef, out var chapter))
+            {
+                ColonyManagerReduxMod.Instance.LogWarning(
+                    $"History updated with a value for {thingDef}, which has no matching chapter"
+                );
+                continue;
+            }
 
-        for (var i = 0; i < counts.Length; i++)
-        {
-            _chapters[i].Add(counts[i].count, counts[i].target, tick);
+            chapter.Add(count, target, tick);
         }
     }
 
@@ -464,14 +623,8 @@ public partial class History : IExposable
     /// <param name="targets">The targets for each chapter.</param>
     public void Update(int tick, int[] counts, int[] targets)
     {
-        if (counts == null)
-        {
-            throw new ArgumentNullException(nameof(counts));
-        }
-        if (targets == null)
-        {
-            throw new ArgumentNullException(nameof(targets));
-        }
+        ArgumentNullException.ThrowIfNull(counts);
+        ArgumentNullException.ThrowIfNull(targets);
 
         if (counts.Length != _chapters.Count || targets.Length != _chapters.Count)
         {
@@ -492,10 +645,7 @@ public partial class History : IExposable
     /// <param name="maxes">The maximum values for each chapter.</param>
     public void UpdateMax(params int[] maxes)
     {
-        if (maxes == null)
-        {
-            throw new ArgumentNullException(nameof(maxes));
-        }
+        ArgumentNullException.ThrowIfNull(maxes);
 
         if (maxes.Length != _chapters.Count)
         {
@@ -511,34 +661,29 @@ public partial class History : IExposable
     }
 
     /// <summary>
-    /// Updates the thing counts and maximums for each chapter.
+    /// Updates the thing count and maximum for each chapter, joining <paramref name="values"/>
+    /// to chapters by <see cref="ThingDefCountClass.thingDef"/> rather than by position - see
+    /// <see cref="Update(int, ValueTuple{ThingDef, int, int}[])"/> for why.
     /// </summary>
-    /// <param name="counts">The thing counts for each chapter.</param>
-    /// <param name="maxes">The maximum values for each chapter.</param>
-    public void UpdateThingCountAndMax(int[] counts, int[] maxes)
+    /// <param name="values">The thing def, count and maximum for each chapter.</param>
+    public void UpdateThingCountAndMax(IEnumerable<(ThingDef thingDef, int count, int max)> values)
     {
-        if (counts == null)
-        {
-            throw new ArgumentNullException(nameof(counts));
-        }
-        if (maxes == null)
-        {
-            throw new ArgumentNullException(nameof(maxes));
-        }
+        ArgumentNullException.ThrowIfNull(values);
 
-        if (counts.Length != _chapters.Count || maxes.Length != _chapters.Count)
+        foreach (var (thingDef, count, max) in values)
         {
-            ColonyManagerReduxMod.Instance.LogWarning(
-                $"History updated with incorrect number of chapters; got {counts.Length}, expected {_chapters.Count}"
-            );
-        }
-
-        for (var i = 0; i < maxes.Length; i++)
-        {
-            if (_chapters[i].ThingDefCount.count != counts[i])
+            if (!ChaptersByThingDef.TryGetValue(thingDef, out var chapter))
             {
-                _chapters[i].TrueMax = maxes[i];
-                _chapters[i].ThingDefCount.count = counts[i];
+                ColonyManagerReduxMod.Instance.LogWarning(
+                    $"History updated with a value for {thingDef}, which has no matching chapter"
+                );
+                continue;
+            }
+
+            if (chapter.ThingDefCount.count != count)
+            {
+                chapter.TrueMax = max;
+                chapter.ThingDefCount.count = count;
             }
         }
     }
@@ -549,10 +694,7 @@ public partial class History : IExposable
     /// <param name="counts">The thing counts for each chapter.</param>
     public void UpdateThingCounts(params int[] counts)
     {
-        if (counts == null)
-        {
-            throw new ArgumentNullException(nameof(counts));
-        }
+        ArgumentNullException.ThrowIfNull(counts);
 
         if (counts.Length != _chapters.Count)
         {
@@ -572,10 +714,27 @@ public partial class History : IExposable
     /// </summary>
     /// <param name="newTraderDefs">The new thing definitions.</param>
     /// <param name="colors">Optional colors for each chapter.</param>
-    public void UpdateThingDefs(in List<ThingDef> newTraderDefs, Color[]? colors = null)
+    public void UpdateThingDefs(in List<ThingDef> newTraderDefs, Color[]? colors = null) =>
+        UpdateThingDefs(newTraderDefs, false, colors);
+
+    /// <summary>
+    /// Updates the thing definitions and colors for each chapter.
+    /// </summary>
+    /// <param name="newTraderDefs">The new thing definitions.</param>
+    /// <param name="removalsExpected">
+    /// Whether chapters for defs missing from <paramref name="newTraderDefs"/> are removed as a
+    /// normal part of editing the tracked defs; if not, each removal logs a warning.
+    /// </param>
+    /// <param name="colors">Optional colors for each chapter.</param>
+    public void UpdateThingDefs(
+        in List<ThingDef> newTraderDefs,
+        bool removalsExpected,
+        Color[]? colors = null
+    )
     {
         // So we don't modify a list passed to us
         List<ThingDef> traderDefs = [.. newTraderDefs];
+        var previouslyKnown = _chapters.ToHashSet();
 
         // get range of colors if not set
         // default to white for single line
@@ -590,6 +749,17 @@ public partial class History : IExposable
             var chapter = _chapters[i];
             if (!traderDefs.Remove(chapter.ThingDefCount.thingDef))
             {
+                if (removalsExpected)
+                {
+                    ColonyManagerReduxMod.Instance.LogDebug(
+                        "Removing thingDef chapter "
+                            + chapter.ThingDefCount.thingDef
+                            + " because it is no longer tracked."
+                    );
+                    _chapters.RemoveAt(i);
+                    continue;
+                }
+
                 // Attempted to remove a def we don't actually have. This most likely means it's a
                 // building that no longer exists. Let's remove it.
                 ColonyManagerReduxMod.Instance.LogWarning(
@@ -636,6 +806,14 @@ public partial class History : IExposable
                 _chapters.Add(chapter);
             }
         }
+
+        ChaptersByThingDef.Clear();
+
+        _ = _chaptersShown.RemoveAll(c => !_chapters.Contains(c));
+        _chaptersShown.AddRange(
+            _chapters.Where(c => !_chaptersShown.Contains(c) && !previouslyKnown.Contains(c))
+        );
+        graphRenderer = null;
     }
 }
 

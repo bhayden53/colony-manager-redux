@@ -1,7 +1,8 @@
 ﻿// Manager.cs
 // Copyright Karel Kroeze, 2018-2020
-// Copyright (c) 2024–2025 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
+using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
 
 namespace ColonyManagerRedux;
@@ -14,20 +15,44 @@ namespace ColonyManagerRedux;
 public class Manager : MapComponent, ILoadReferenceable
 {
     private readonly List<ManagerTab> _tabs;
+    private readonly ReadOnlyCollection<ManagerTab> _readOnlyTabs;
+
+    // Built on first lookup; reset whenever an entry of _tabs is replaced.
+    private Dictionary<Type, ManagerTab>? _tabsByType;
 
     /// <summary>
     /// Gets the list of manager tabs associated with this manager instance.
     /// </summary>
-    public IReadOnlyList<ManagerTab> Tabs => _tabs.AsReadOnly();
+    public IReadOnlyList<ManagerTab> Tabs => _readOnlyTabs;
+
+    /// <summary>
+    /// Gets the first tab in <see cref="Tabs"/> whose type is exactly <paramref name="tabClass"/>.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">No tab has that type.</exception>
+    internal ManagerTab TabFor(Type tabClass)
+    {
+        if (_tabsByType == null)
+        {
+            _tabsByType = [];
+            foreach (var tab in _tabs)
+            {
+                _ = _tabsByType.TryAdd(tab.GetType(), tab);
+            }
+        }
+        return _tabsByType.TryGetValue(tabClass, out var found)
+            ? found
+            : throw new InvalidOperationException($"This manager has no tab of type {tabClass}");
+    }
+
     internal int id = -1;
 
     private bool _wasLoaded;
-    private int _nextManagerJobID;
+    internal int _nextManagerJobID;
 
     private bool _hasCheckedAncientDangerRect;
     private CellRect? _ancientDangerRect;
 
-    private bool _hasCheckedDefaultTemplate;
+    internal bool _hasCheckedDefaultTemplate;
 
     /// <summary>
     /// (Obsolete) Gets the ancient danger rectangle for the map.
@@ -47,7 +72,9 @@ public class Manager : MapComponent, ILoadReferenceable
     /// </summary>
     public List<CellRect> AncientDangerRects => _ancientDangerRects;
 
+#pragma warning disable IDE0032 // Use auto property
     private readonly List<ManagerComp> _comps;
+#pragma warning restore IDE0032 // Use auto property
 
     /// <summary>
     /// Controls whether data specific to the current map (such as references to Things, areas, and per-map state)
@@ -83,10 +110,7 @@ public class Manager : MapComponent, ILoadReferenceable
     public Manager(Map map)
         : base(map)
     {
-        if (map == null)
-        {
-            throw new ArgumentNullException(nameof(map));
-        }
+        ArgumentNullException.ThrowIfNull(map);
 
         _jobTracker = new(this);
 
@@ -97,6 +121,7 @@ public class Manager : MapComponent, ILoadReferenceable
                 .Select(m => ManagerDefMaker.MakeManagerTab(m, this))
                 .OfType<ManagerTab>(),
         ];
+        _readOnlyTabs = _tabs.AsReadOnly();
 
         _comps = [];
         var managerComps = DefDatabase<ManagerDef>.AllDefs.SelectMany(m => m.managerComps);
@@ -105,7 +130,9 @@ public class Manager : MapComponent, ILoadReferenceable
             ManagerComp? managerComp = null;
             try
             {
-                managerComp = (ManagerComp)Activator.CreateInstance(compProperties.compClass);
+                managerComp = ActivatorUtility.CreateInstance<ManagerComp>(
+                    compProperties.compClass
+                );
                 managerComp.Manager = this;
                 _comps.Add(managerComp);
                 managerComp.InitializeInt(compProperties);
@@ -193,6 +220,7 @@ public class Manager : MapComponent, ILoadReferenceable
                     var newTab = (ManagerTab)exposableTab;
                     newTab.Def = oldTab.t.Def;
                     _tabs[oldTab.i] = newTab;
+                    _tabsByType = null;
                 }
             }
 
@@ -241,18 +269,9 @@ public class Manager : MapComponent, ILoadReferenceable
 
         foreach (var job in _jobTracker.Jobs)
         {
-            try
-            {
-                job.FinalizeInit();
-            }
-            catch (Exception err)
-            {
-                ColonyManagerReduxMod.Instance.LogException(
-                    $"ManagerJob caused exception during {nameof(ManagerJob.FinalizeInit)}",
-                    err
-                );
-            }
+            job.FinalizeInitInt();
         }
+        _jobTracker.RestoreRun();
 
         foreach (var comp in _comps)
         {
@@ -296,6 +315,8 @@ public class Manager : MapComponent, ILoadReferenceable
     public override void MapComponentTick()
     {
         base.MapComponentTick();
+        JobTracker.CancelExpiredRun();
+        JobTracker.StopRunOverTimeLimit();
         if (!_hasCheckedAncientDangerRect)
         {
             CheckAncientDangerRects();
@@ -355,6 +376,13 @@ public class Manager : MapComponent, ILoadReferenceable
         }
     }
 
+    /// <inheritdoc/>
+    public override void MapRemoved()
+    {
+        base.MapRemoved();
+        JobTracker.CancelRun("the map was removed");
+    }
+
     private void CheckAncientDangerRects()
     {
         _ancientDangerRects.AddRange(
@@ -396,7 +424,8 @@ public class Manager : MapComponent, ILoadReferenceable
 
     /// <summary>
     /// Attempts to execute the next available manager job, if any, running both its gather
-    /// and execute phases back-to-back.
+    /// and execute phases back-to-back. If a manager's interrupted work is waiting to be
+    /// continued (<see cref="JobTracker.HasPausedRun"/>), starting the coroutine discards it.
     /// </summary>
     /// <returns>
     /// A <see cref="Coroutine"/> representing the job execution, or <c>null</c> if no job was executed.
@@ -404,25 +433,29 @@ public class Manager : MapComponent, ILoadReferenceable
     public Coroutine? TryDoWork()
     {
         AnyBoxed<JobTracker.PendingJobWork?> pendingWork = new(null);
-        var gatherCoroutine = JobTracker.TryGatherNextJobWork(pendingWork);
-        return gatherCoroutine == null ? null : TryDoWorkInner();
+        return JobTracker.TryGatherNextJobWork(pendingWork) is { } gatherCoroutine
+            ? JobTracker.DoWork(gatherCoroutine, pendingWork, null)
+            : null;
+    }
 
-        Coroutine TryDoWorkInner()
-        {
-            yield return gatherCoroutine.ResumeWhenOtherCoroutineIsCompleted();
-            if (pendingWork.Value != null)
-            {
-                yield return JobTracker
-                    .TryExecuteJobWork(pendingWork.Value)
-                    .ResumeWhenOtherCoroutineIsCompleted();
-            }
-        }
+    /// <summary>
+    /// As <see cref="TryDoWork"/>, but starting at <paramref name="job"/>, whether it is due or
+    /// not, before going on to the next due jobs as <see cref="TryDoWork"/> does.
+    /// </summary>
+    internal Coroutine? TryDoJobWork(ManagerJob job)
+    {
+        AnyBoxed<JobTracker.PendingJobWork?> pendingWork = new(null);
+        return JobTracker.TryGatherJobWork(job, pendingWork) is { } gatherCoroutine
+            ? JobTracker.DoWork(gatherCoroutine, pendingWork, null)
+            : null;
     }
 
     /// <summary>
     /// Gathers the information needed for the next available manager job to do its work,
     /// without changing anything in the game. Must be followed by a matching call to
-    /// <see cref="TryExecuteWork"/> using the same <paramref name="pendingWork"/>.
+    /// <see cref="TryExecuteWork"/> or <see cref="AbandonWork"/> using the same
+    /// <paramref name="pendingWork"/>, or by cancelling the returned coroutine. Discards
+    /// interrupted work as <see cref="TryDoWork"/> does.
     /// </summary>
     /// <param name="pendingWork">Receives the gathered job state to pass to <see cref="TryExecuteWork"/>.</param>
     /// <returns>
@@ -438,6 +471,16 @@ public class Manager : MapComponent, ILoadReferenceable
     /// <returns>A <see cref="Coroutine"/> representing the execute operation.</returns>
     public Coroutine TryExecuteWork(JobTracker.PendingJobWork pendingWork) =>
         JobTracker.TryExecuteJobWork(
+            pendingWork ?? throw new ArgumentNullException(nameof(pendingWork))
+        );
+
+    /// <summary>
+    /// Gives up on the job work gathered by a preceding call to <see cref="TryGatherWork"/>
+    /// without executing it.
+    /// </summary>
+    /// <param name="pendingWork">The job state gathered by <see cref="TryGatherWork"/>.</param>
+    public void AbandonWork(JobTracker.PendingJobWork pendingWork) =>
+        JobTracker.AbandonJobWork(
             pendingWork ?? throw new ArgumentNullException(nameof(pendingWork))
         );
 
@@ -473,22 +516,26 @@ public class Manager : MapComponent, ILoadReferenceable
         if (ShouldSkipDefaultTemplateForModMismatch(wouldApply, modMismatchDetected))
         {
             Messages.Message(
-                "ColonyManagerRedux.Templates.DefaultTemplateSkippedModMismatch".Translate(
-                    templateName
-                ),
+                LanguageData.Templates.DefaultTemplateSkippedModMismatch(templateName),
                 MessageTypeDefOf.RejectInput
             );
             return;
         }
 
-        var count = ManagerJobTemplates.ApplyTemplate(this, templateName!);
-        if (count is int addedCount and > 0)
-        {
-            Messages.Message(
-                "ColonyManagerRedux.DefaultTemplateApplied".Translate(addedCount, templateName),
-                MessageTypeDefOf.TaskCompletion
-            );
-        }
+        ManagerJobTemplates.ApplyTemplate(
+            this,
+            templateName!,
+            addedCount =>
+            {
+                if (addedCount > 0)
+                {
+                    Messages.Message(
+                        LanguageData.DefaultTemplateApplied(addedCount, templateName),
+                        MessageTypeDefOf.TaskCompletion
+                    );
+                }
+            }
+        );
     }
 
     /// <summary>
@@ -504,8 +551,8 @@ public class Manager : MapComponent, ILoadReferenceable
     ) =>
         !alreadyChecked
         && autoApplyEnabled
-        && !string.IsNullOrEmpty(templateName)
-        && templateExists(templateName!);
+        && templateName is { Length: > 0 }
+        && templateExists(templateName);
 
     /// <summary>
     /// Decides whether an otherwise-applicable default template should be skipped because its
@@ -627,4 +674,9 @@ public class Manager : MapComponent, ILoadReferenceable
     /// <returns>An enumerable of components of type <typeparamref name="T"/>.</returns>
     public IEnumerable<T> CompsOfType<T>()
         where T : class => _comps?.Where(c => c is T).Cast<T>() ?? [];
+
+    /// <summary>
+    /// Gets all manager components attached to this manager. Do not modify the returned list.
+    /// </summary>
+    public List<ManagerComp> AllCompsForReading => _comps;
 }

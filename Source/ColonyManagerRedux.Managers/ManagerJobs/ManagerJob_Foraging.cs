@@ -1,6 +1,6 @@
 ﻿// ManagerJob_Foraging.cs
 // Copyright Karel Kroeze, 2020-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 using System.Diagnostics.CodeAnalysis;
 using Verse.AI;
@@ -10,11 +10,14 @@ namespace ColonyManagerRedux.Managers;
 [HotSwappable]
 [CoroutineSettingsType]
 internal sealed class ManagerJob_Foraging
-    : ManagerJob<ManagerSettings_Foraging, ManagerJob_Foraging.ForagingWorkData>
+    : ManagerJob_Designating<
+        ManagerDefaultSettings_Foraging,
+        ManagerJob_Foraging.ForagingWorkData,
+        Plant
+    >
 {
     // What GatherJobDataCoroutine decided needs to happen; ExecuteJobDataCoroutine applies it.
-    // Gathering only ever decides on one of these paths per run (mirroring the branches that
-    // used to early-return/yield break in the old single-phase TryDoJobCoroutine).
+    // Gathering only ever decides on one of these paths per run.
     internal enum ForagingWorkKind
     {
         // Trigger is disabled: clean up all existing designations and stop foraging.
@@ -32,19 +35,26 @@ internal sealed class ManagerJob_Foraging
     /// the game) to <see cref="ExecuteJobDataCoroutine"/> (which applies them). No field here
     /// should ever be read as a signal that a change has already happened.
     /// </summary>
-    internal sealed class ForagingWorkData
+    /// <remarks>
+    /// The designation cleanup lists are considered regardless of <see cref="Kind"/> (except
+    /// CleanUp, where CleanUp() deletes every outstanding designation anyway);
+    /// <see cref="DesignatingWorkData{TTarget}.DesignationsToRemove"/> is used only when Kind
+    /// is ReduceDesignations and <see cref="DesignatingWorkData{TTarget}.DesignationsToAdd"/>
+    /// only when it is AddDesignations.
+    /// <para>
+    /// It is saved with the game, and executed again from the top after loading, so every execute
+    /// step has to skip what is already applied.
+    /// </para>
+    /// </remarks>
+    internal sealed class ForagingWorkData : DesignatingWorkData<Plant>, IExposable
     {
         public ForagingWorkKind Kind;
 
-        // Always considered, regardless of Kind (except CleanUp, where CleanUp() deletes
-        // every outstanding designation anyway).
-        public List<Designation> AreaDesignationsToRemove = [];
-
-        // Kind == ReduceDesignations
-        public List<(Designation Designation, int Yield, int CountAfter)> DesignationsToRemove = [];
-
-        // Kind == AddDesignations
-        public List<(Plant Target, int Yield, int CountAfter)> DesignationsToAdd = [];
+        public void ExposeData()
+        {
+            Scribe_Values.Look(ref Kind, "kind");
+            ExposeDesignatingData();
+        }
     }
 
     [CoroutineSettingsType]
@@ -74,14 +84,14 @@ internal sealed class ManagerJob_Foraging
             {
                 yield return managerJob
                     .TriggerThreshold.GetCurrentCountCoroutine(count)
-                    .ResumeWhenOtherCoroutineIsCompleted();
+                    .ResumeWhenOtherCoroutineSucceeds();
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
             }
             else if (chapterDef == ManagerJobHistoryChapterDefOf.CM_HistoryDesignated)
             {
                 yield return managerJob
-                    .CachedCurrentDesignatedCount.DoUpdateIfNeeded(force: true)
-                    .ResumeWhenOtherCoroutineIsCompleted();
+                    .CachedCurrentDesignatedCount.ForceUpdate()
+                    .ResumeWhenOtherCoroutineSucceeds();
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
                 count.Value = managerJob.CachedCurrentDesignatedCount.Value;
             }
@@ -100,7 +110,7 @@ internal sealed class ManagerJob_Foraging
         {
             target.Value =
                 chapterDef == ManagerJobHistoryChapterDefOf.CM_HistoryStock
-                    ? managerJob.TriggerThreshold.TargetCount
+                    ? managerJob.TriggerThreshold.EffectiveTargetCount
                     : 0;
             yield break;
         }
@@ -113,7 +123,13 @@ internal sealed class ManagerJob_Foraging
     public Utilities.SyncDirection Sync = Utilities.SyncDirection.AllowedToFilter;
     public bool SyncFilterAndAllowed = true;
 
-    private List<Designation> _designations = [];
+    protected override DesignationDef DesignationDef => DesignationDefOf.HarvestPlant;
+    protected override Area? DesignationArea => ForagingArea;
+    protected override bool InvertDesignationArea => InvertForagingArea;
+    protected override string DesignationTargetLabel => LanguageData.Foraging.Logs.Plant;
+    protected override string DesignationTargetsLabel => LanguageData.Foraging.Logs.Plants;
+
+    protected override int YieldOf(Plant target) => target.YieldNow();
 
     internal MultiTickCachedValue<int> CachedCurrentDesignatedCount { get; }
 
@@ -127,6 +143,9 @@ internal sealed class ManagerJob_Foraging
         }
     }
 
+    /// <inheritdoc/>
+    public override bool ExpectedAdditionalCountFailed => CachedCurrentDesignatedCount.IsFailed;
+
     private bool _plantsLockedToMap = ColonyManagerReduxMod.Settings.NewJobsShouldBeResourceLocked;
     public bool PlantsLockedToMap
     {
@@ -136,7 +155,7 @@ internal sealed class ManagerJob_Foraging
             if (_plantsLockedToMap != value)
             {
                 _plantsLockedToMap = value;
-                AllPlants = null; // reset cached plants
+                RefreshAllPlants();
             }
         }
     }
@@ -155,10 +174,6 @@ internal sealed class ManagerJob_Foraging
         private set;
     }
 
-    public Trigger_Threshold TriggerThreshold => (Trigger_Threshold)Trigger!;
-
-    public List<Designation> Designations => [.. _designations];
-
     public override bool IsValid => base.IsValid && TriggerThreshold != null;
 
     public override IEnumerable<string> Targets =>
@@ -176,13 +191,19 @@ internal sealed class ManagerJob_Foraging
         ConfigureThresholdTrigger();
     }
 
+    internal static readonly DefaultSeeds<
+        ManagerDefaultSettings_Foraging,
+        ManagerJob_Foraging
+    > DefaultSeeds = new DefaultSeeds<ManagerDefaultSettings_Foraging, ManagerJob_Foraging>()
+        .Seed(s => s.DefaultSyncFilterAndAllowed, (j, v) => j.SyncFilterAndAllowed = v)
+        .Seed(s => s.DefaultForceFullyMature, (j, v) => j.ForceFullyMature = v);
+
     public override void PostMake()
     {
-        var foragingSettings = ManagerSettings;
+        var foragingSettings = ManagerDefaultSettings;
         if (foragingSettings != null)
         {
-            SyncFilterAndAllowed = foragingSettings.DefaultSyncFilterAndAllowed;
-            ForceFullyMature = foragingSettings.DefaultForceFullyMature;
+            DefaultSeeds.Apply(this, foragingSettings);
         }
     }
 
@@ -204,14 +225,14 @@ internal sealed class ManagerJob_Foraging
                 GetCurrentDesignatedCountCoroutine
             );
 
-        for (var i = 0; i < _designations.Count; i++)
+        for (var i = 0; i < ManagedDesignations.Count; i++)
         {
             if (i > 0 && i % operationsPerTick == 0)
             {
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
             }
 
-            var des = _designations[i];
+            var des = ManagedDesignations[i];
 
             if (!des.target.HasThing)
             {
@@ -223,7 +244,7 @@ internal sealed class ManagerJob_Foraging
                 continue;
             }
 
-            if (!plant.Spawned)
+            if (!IsValidDesignatedTarget(plant))
             {
                 continue;
             }
@@ -233,44 +254,6 @@ internal sealed class ManagerJob_Foraging
                 count.Value += plant.YieldNow();
             }
         }
-    }
-
-    public void AddRelevantGameDesignations(ManagerLog jobLog)
-    {
-        // get list of game designations not managed by this job that could have been assigned
-        // by this job.
-        var addedCount = 0;
-        List<LocalTargetInfo> newTargets = [];
-        foreach (
-            var des in Manager
-                .map.designationManager.SpawnedDesignationsOfDef(DesignationDefOf.HarvestPlant)
-                .Except(_designations)
-                .Where(des => IsValidDesignatedForagingTarget(des.target))
-        )
-        {
-            addedCount++;
-            AddDesignation(des, false);
-            newTargets.Add(des.target);
-        }
-        if (addedCount > 0)
-        {
-            jobLog.AddDetail(
-                "ColonyManagerRedux.Logs.AddRelevantGameDesignations".Translate(
-                    addedCount,
-                    Def.label
-                ),
-                newTargets
-            );
-        }
-    }
-
-    /// <summary>
-    ///     Clean up all outstanding designations
-    /// </summary>
-    public override void CleanUp(ManagerLog? jobLog)
-    {
-        CleanDeadDesignations(_designations, DesignationDefOf.HarvestPlant, jobLog);
-        CleanUpDesignations(_designations, jobLog);
     }
 
     public string? DesignationLabel(Designation designation)
@@ -284,14 +267,14 @@ internal sealed class ManagerJob_Foraging
         var plant = (Plant)designation.target.Thing;
         return plant.def.TrySpecialDesignationYieldTooltip(out var tooltip)
             ? (string)
-                "ColonyManagerRedux.Job.DesignationLabelMulti".Translate(
+                LanguageData.Job.DesignationLabelMulti(
                     plant.LabelCap,
                     Distance(plant, Manager.map.GetBaseCenter())
                         .ToString("F0", CultureInfo.InvariantCulture),
                     tooltip
                 )
             : (string)
-                "ColonyManagerRedux.Job.DesignationLabel".Translate(
+                LanguageData.Job.DesignationLabel(
                     plant.LabelCap,
                     Distance(plant, Manager.map.GetBaseCenter())
                         .ToString("F0", CultureInfo.InvariantCulture),
@@ -319,7 +302,7 @@ internal sealed class ManagerJob_Foraging
         {
             Scribe_References.Look(ref ForagingArea, "foragingArea");
 
-            Utilities.Scribe_Designations(ref _designations, Manager);
+            ScribeDesignations();
         }
         else
         {
@@ -415,8 +398,7 @@ internal sealed class ManagerJob_Foraging
         {
             if (JobState != ManagerJobState.Completed)
             {
-                JobState = ManagerJobState.Completed;
-                jobLog.AddDetail("ColonyManagerRedux.Logs.JobCompleted".Translate());
+                jobLog.AddDetail(LanguageData.Logs.JobCompleted);
 
                 data.Value = new ForagingWorkData { Kind = ForagingWorkKind.CleanUp };
             }
@@ -438,20 +420,18 @@ internal sealed class ManagerJob_Foraging
         // Resync our own bookkeeping against designations that have disappeared or that
         // already exist in the game unbeknownst to us; this doesn't change anything in the
         // game itself, so it's safe to do while gathering.
-        CleanDeadDesignations(_designations, DesignationDefOf.HarvestPlant, jobLog);
+        CleanDeadDesignations(jobLog);
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
         AddRelevantGameDesignations(jobLog);
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
         var workData = new ForagingWorkData();
-        workData.AreaDesignationsToRemove.AddRange(PlanAreaCleanupDesignations());
+        var keptDesignations = PlanDesignationCleanup(workData);
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
         // designate plants until trigger is met.
-        yield return CachedCurrentDesignatedCount
-            .DoUpdateIfNeeded(force: true)
-            .ResumeWhenOtherCoroutineIsCompleted();
+        yield return CachedCurrentDesignatedCount.ForceUpdate().ResumeWhenOtherCoroutineSucceeds();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
         var count = new Boxed<int>(
             TriggerThreshold.GetCurrentCount() + CachedCurrentDesignatedCount.Value
@@ -460,18 +440,19 @@ internal sealed class ManagerJob_Foraging
         var directive = TriggerThreshold.GetDirective(count.Value);
         if (
             directive != Trigger_Threshold.Directive.Increase
-            || ColonyManagerReduxMod.Settings.ShouldRemoveMoreDesignations(_designations.Count)
+            || ColonyManagerReduxMod.Settings.ShouldRemoveMoreDesignations(keptDesignations.Count)
         )
         {
             workData.Kind = ForagingWorkKind.ReduceDesignations;
 
-            yield return PlanReduceDesignations(
+            yield return PlanReduceDesignationsCore(
                     operationsPerTick,
                     ticksBetweenOperations,
+                    keptDesignations,
                     count,
                     workData
                 )
-                .ResumeWhenOtherCoroutineIsCompleted();
+                .ResumeWhenOtherCoroutineSucceeds();
 
             data.Value = workData;
             yield break;
@@ -480,158 +461,20 @@ internal sealed class ManagerJob_Foraging
         workData.Kind = ForagingWorkKind.AddDesignations;
 
         jobLog.AddDetail(
-            "ColonyManagerRedux.Logs.CurrentCount".Translate(
-                count.Value,
-                TriggerThreshold.TargetCount
-            )
+            LanguageData.Logs.CurrentCount(count.Value, TriggerThreshold.TargetCountLabel)
         );
 
-        yield return PlanAddDesignations(
+        yield return PlanAddDesignationsCore(
                 jobLog,
                 operationsPerTick,
                 ticksBetweenOperations,
+                keptDesignations.Count,
                 count,
                 workData
             )
-            .ResumeWhenOtherCoroutineIsCompleted();
+            .ResumeWhenOtherCoroutineSucceeds();
 
         data.Value = workData;
-    }
-
-    /// <summary>
-    /// Decides whether a designation whose target either has no thing, or whose thing is no
-    /// longer inside the configured foraging area, should be removed. Pure function, kept
-    /// separate so it's unit-testable without a live <see cref="Map"/>.
-    /// </summary>
-    internal static bool ShouldRemoveForAreaCleanup(bool hasThing, bool inAllowedArea) =>
-        !hasThing || !inAllowedArea;
-
-    /// <summary>
-    /// Decides which designations need to be removed because their target has vanished or has
-    /// left the configured foraging area, without deleting anything yet.
-    /// </summary>
-    private List<Designation> PlanAreaCleanupDesignations()
-    {
-        List<Designation> toRemove = [];
-        foreach (var des in _designations)
-        {
-            var inAllowedArea =
-                des.target.HasThing
-                && Utilities.IsInAllowedArea(
-                    ForagingArea,
-                    des.target.Thing.Position,
-                    InvertForagingArea
-                );
-            if (ShouldRemoveForAreaCleanup(des.target.HasThing, inAllowedArea))
-            {
-                toRemove.Add(des);
-            }
-        }
-        return toRemove;
-    }
-
-    private Coroutine PlanReduceDesignations(
-        int operationsPerTick,
-        int ticksBetweenOperations,
-        Boxed<int> count,
-        ForagingWorkData data
-    )
-    {
-        List<Designation> sortedDesignations = [];
-        yield return GetThingsSorted(
-                _designations.Where(d => d.target.HasThing),
-                sortedDesignations,
-                _ => true,
-                (p, d) => -p.YieldNow() / d,
-                d => (Plant)d.target.Thing
-            )
-            .ResumeWhenOtherCoroutineIsCompleted();
-        yield return new ResumeAfterTicks(ticksBetweenOperations);
-
-        // plan reducing designations until we're just above target
-        var sortedYields = sortedDesignations
-            .Select(d => ((Plant)d.target.Thing).YieldNow())
-            .ToList();
-        var removeCount = Utilities_Plants.ComputeReduceCount(
-            count.Value,
-            sortedYields,
-            _designations.Count,
-            TriggerThreshold.DoesCountMeetTarget,
-            ColonyManagerReduxMod.Settings.ShouldRemoveMoreDesignations
-        );
-        for (var i = 0; i < removeCount; i++)
-        {
-            var designation = sortedDesignations[i];
-            var yield = sortedYields[i];
-            count.Value -= yield;
-            data.DesignationsToRemove.Add((designation, yield, count.Value));
-
-            if (i > 0 && i % operationsPerTick == 0)
-            {
-                yield return new ResumeAfterTicks(ticksBetweenOperations);
-            }
-        }
-    }
-
-    private Coroutine PlanAddDesignations(
-        ManagerLog jobLog,
-        int operationsPerTick,
-        int ticksBetweenOperations,
-        Boxed<int> count,
-        ForagingWorkData data
-    )
-    {
-        if (!ColonyManagerReduxMod.Settings.CanAddMoreDesignations(_designations.Count))
-        {
-            jobLog.AddDetail(
-                "ColonyManagerRedux.Logs.CantAddMoreDesignations".Translate(
-                    "ColonyManagerRedux.Foraging.Logs.Plants".Translate(),
-                    Def.label
-                )
-            );
-            yield break;
-        }
-
-        List<Plant> sortedPlants = [];
-        yield return GetTargetsSorted(
-                sortedPlants,
-                IsValidUndesignatedForagingTarget,
-                (p, d) => p.YieldNow() / d
-            )
-            .ResumeWhenOtherCoroutineIsCompleted();
-        yield return new ResumeAfterTicks(ticksBetweenOperations);
-
-        if (sortedPlants.Count == 0)
-        {
-            jobLog.AddDetail(
-                "ColonyManagerRedux.Logs.NoValidTargets".Translate(
-                    "ColonyManagerRedux.Foraging.Logs.Plants".Translate(),
-                    Def.label
-                )
-            );
-            yield break;
-        }
-
-        var sortedPlantYields = sortedPlants.Select(p => p.YieldNow()).ToList();
-        var designateCount = Utilities_Plants.ComputeNumberToDesignate(
-            count.Value,
-            sortedPlantYields,
-            _designations.Count,
-            TriggerThreshold.DoesCountMeetTarget,
-            ColonyManagerReduxMod.Settings.CanAddMoreDesignations
-        );
-        for (var i = 0; i < designateCount; i++)
-        {
-            var plant = sortedPlants[i];
-            var yield = sortedPlantYields[i];
-            count.Value += yield;
-            data.DesignationsToAdd.Add((plant, yield, count.Value));
-
-            if (i > 0 && i % operationsPerTick == 0)
-            {
-                yield return new ResumeAfterTicks(ticksBetweenOperations);
-            }
-        }
     }
 
     [CoroutineSettingsMethod]
@@ -651,207 +494,58 @@ internal sealed class ManagerJob_Foraging
 
         if (data.Kind == ForagingWorkKind.CleanUp)
         {
-            // Matches the old behavior of not counting a completion cleanup as "work done"
-            // for this cycle.
+            // A completion cleanup doesn't count as "work done" for this cycle.
             CleanUp(jobLog);
+            // Only once cleaned up, so that a run discarded before this is planned again.
+            JobState = ManagerJobState.Completed;
             yield break;
         }
 
-        ExecuteAreaCleanupDesignations(jobLog, data);
+        ExecuteDesignationCleanup(jobLog, data);
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
         yield return data.Kind == ForagingWorkKind.ReduceDesignations
-            ? ExecuteReduceDesignations(
+            ? ExecuteReduceDesignationsCore(
                     jobLog,
                     data,
                     operationsPerTick,
                     ticksBetweenOperations,
                     workDone
                 )
-                .ResumeWhenOtherCoroutineIsCompleted()
-            : ExecuteAddDesignations(
+                .ResumeWhenOtherCoroutineSucceeds()
+            : ExecuteAddDesignationsCore(
                     jobLog,
                     data,
                     operationsPerTick,
                     ticksBetweenOperations,
                     workDone
                 )
-                .ResumeWhenOtherCoroutineIsCompleted();
+                .ResumeWhenOtherCoroutineSucceeds();
     }
 
-    private void ExecuteAreaCleanupDesignations(ManagerLog jobLog, ForagingWorkData data)
-    {
-        var missingThingCount = 0;
-        var incorrectAreaCount = 0;
-        foreach (var des in data.AreaDesignationsToRemove)
-        {
-            // The execute phase is gated behind ~95% of the job's work timer, so re-check
-            // that the condition which flagged this designation during gather still holds
-            // before deleting it.
-            var hasThing = des.target.HasThing;
-            var inAllowedArea =
-                hasThing
-                && Utilities.IsInAllowedArea(
-                    ForagingArea,
-                    des.target.Thing.Position,
-                    InvertForagingArea
-                );
-            if (!ShouldRemoveForAreaCleanup(hasThing, inAllowedArea))
-            {
-                continue;
-            }
+    protected override bool IsDisallowedDesignation(Designation des) =>
+        des.target.HasThing && !AllowedPlants.Contains(des.target.Thing.def);
 
-            if (!hasThing)
-            {
-                missingThingCount++;
-            }
-            else
-            {
-                incorrectAreaCount++;
-            }
-            des.Delete();
-            _ = _designations.Remove(des);
-        }
-        if (missingThingCount != 0 || incorrectAreaCount != 0)
-        {
-            jobLog.AddDetail(
-                "ColonyManagerRedux.Logs.CleanAreaDesignations".Translate(
-                    missingThingCount + incorrectAreaCount,
-                    missingThingCount,
-                    incorrectAreaCount,
-                    Def.label
-                )
-            );
-        }
-    }
+    // Only mature plants, or non-mature that yield something right now.
+    private bool IsReadyToHarvest(Plant plant) =>
+        (!ForceFullyMature && plant.YieldNow() > 1) || plant.LifeStage == PlantLifeStage.Mature;
 
-    private Coroutine ExecuteReduceDesignations(
-        ManagerLog jobLog,
-        ForagingWorkData data,
-        int operationsPerTick,
-        int ticksBetweenOperations,
-        Boxed<bool> workDone
-    )
-    {
-        var i = 0;
-        foreach (var (designation, yieldAmount, countAfter) in data.DesignationsToRemove)
-        {
-            var plant = (Plant)designation.target.Thing;
-            designation.Delete();
-            _ = _designations.Remove(designation);
+    // Most foraged plants stay and regrow after a harvest, so one that has been harvested since it
+    // was planned is still there without a designation.
+    protected override bool CanStillDesignate(Plant target) =>
+        base.CanStillDesignate(target) && IsReadyToHarvest(target);
 
-            // The target planned for removal during gather may already be gone by the time
-            // the (now much later) execute phase actually runs; the designation is still
-            // cleaned up above, but there's nothing to report in that case.
-            if (!plant.DestroyedOrNull())
-            {
-                jobLog.AddDetail(
-                    "ColonyManagerRedux.Logs.RemoveDesignation".Translate(
-                        DesignationDefOf.HarvestPlant.ActionText(),
-                        "ColonyManagerRedux.Foraging.Logs.Plant".Translate(),
-                        plant.Label,
-                        yieldAmount,
-                        countAfter,
-                        TriggerThreshold.TargetLabel
-                    ),
-                    plant
-                );
-                workDone.Value = true;
-            }
-
-            i++;
-            if (i > 0 && i % operationsPerTick == 0)
-            {
-                yield return new ResumeAfterTicks(ticksBetweenOperations);
-            }
-        }
-
-        if (!workDone.Value)
-        {
-            jobLog.AddDetail(
-                "ColonyManagerRedux.Logs.TargetsAlreadySatisfied".Translate(
-                    "ColonyManagerRedux.Foraging.Logs.Plants".Translate(),
-                    Def.label
-                )
-            );
-        }
-    }
-
-    private Coroutine ExecuteAddDesignations(
-        ManagerLog jobLog,
-        ForagingWorkData data,
-        int operationsPerTick,
-        int ticksBetweenOperations,
-        Boxed<bool> workDone
-    )
-    {
-        var i = 0;
-        foreach (var (plant, yieldAmount, countAfter) in data.DesignationsToAdd)
-        {
-            // The target planned for designation during gather may have been destroyed,
-            // despawned, or hauled away by the time the (now much later) execute phase
-            // actually runs; re-validate before designating it.
-            if (plant.DestroyedOrNull())
-            {
-                continue;
-            }
-
-            AddDesignation(new(plant, DesignationDefOf.HarvestPlant));
-            workDone.Value = true;
-
-            jobLog.AddDetail(
-                "ColonyManagerRedux.Logs.AddDesignation".Translate(
-                    DesignationDefOf.HarvestPlant.ActionText(),
-                    "ColonyManagerRedux.Foraging.Logs.Plant".Translate(),
-                    plant.Label,
-                    yieldAmount,
-                    countAfter,
-                    TriggerThreshold.TargetLabel
-                ),
-                plant
-            );
-
-            i++;
-            if (i > 0 && i % operationsPerTick == 0)
-            {
-                yield return new ResumeAfterTicks(ticksBetweenOperations);
-            }
-        }
-    }
-
-    private void AddDesignation(Designation des, bool addToGame = true)
-    {
-        // add to game
-        if (addToGame)
-        {
-            Manager.map.designationManager.AddDesignation(des);
-        }
-
-        // add to internal list
-        _designations.Add(des);
-    }
-
-    private bool IsValidUndesignatedForagingTarget(Plant target) =>
+    protected override bool IsValidUndesignatedTarget(Plant target) =>
         target.def.plant != null
         && target.Map == Manager.map
         && AllowedPlants.Contains(target.def)
         && target.Spawned
         && Manager.map.designationManager.DesignationOn(target) == null
-        // cut only mature plants, or non-mature that yield something right now.
-        && (
-            (!ForceFullyMature && target.YieldNow() > 1)
-            || target.LifeStage == PlantLifeStage.Mature
-        )
+        && IsReadyToHarvest(target)
         && Utilities.IsInAllowedArea(ForagingArea, target.Position, InvertForagingArea)
         && IsReachable(target, PathEndMode.Touch);
 
-    private bool IsValidDesignatedForagingTarget(LocalTargetInfo t) =>
-        t.HasThing && IsValidDesignatedForagingTarget(t.Thing);
-
-    private bool IsValidDesignatedForagingTarget(Thing t) =>
-        t is Plant plant && IsValidDesignatedForagingTarget(plant);
-
-    private bool IsValidDesignatedForagingTarget(Plant target) =>
+    protected override bool IsValidDesignatedTarget(Plant target) =>
         target.def.plant != null
         && target.Map == Manager.map
         && AllowedPlants.Contains(target.def)
@@ -875,11 +569,7 @@ internal sealed class ManagerJob_Foraging
         {
             var parentFilter = TriggerThreshold.ParentFilter;
             parentFilter.SetDisallowAll();
-            foreach (
-                var harvestedThingDef in Utilities_Plants
-                    .GetForagingPlants(Manager)
-                    .Select(p => p.plant.harvestedThingDef)
-            )
+            foreach (var harvestedThingDef in AllPlants.Select(p => p.plant.harvestedThingDef))
             {
                 parentFilter.SetAllow(harvestedThingDef, true);
             }

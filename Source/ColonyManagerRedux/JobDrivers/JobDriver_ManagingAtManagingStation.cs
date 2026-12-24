@@ -1,5 +1,6 @@
 // JobDriver_ManagingAtManagingStation.cs
 // Copyright Karel Kroeze, 2018-2020
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 using Verse.AI;
 
@@ -12,6 +13,17 @@ internal sealed class JobDriver_ManagingAtManagingStation : JobDriver
     // start once this fraction of the timer has elapsed (and the gather phase has finished).
     internal const float GatherPhaseFraction = 0.95f;
 
+    /// <summary>How often a managing pawn checks whether it needs a break.</summary>
+    internal const int BreakCheckInterval = 250;
+
+    // The priorities vanilla's JobGiver_GetFood and JobGiver_GetRest give themselves are 9.5 and 8.
+    // Work has up to 9, so a hungry pawn without food doesn't switch to other work.
+    private const float MinFoodPriority = 9.1f;
+    private const float MinRestPriority = 8f;
+
+    private static readonly JobGiver_GetFood getFood = new();
+    private static readonly JobGiver_GetRest getRest = new();
+
     private float workDone;
     private float workNeeded;
 
@@ -23,9 +35,8 @@ internal sealed class JobDriver_ManagingAtManagingStation : JobDriver
 
         Scribe_Values.Look(ref workNeeded, "workNeeded", 100);
         Scribe_Values.Look(ref workDone, "workDone");
-        // phase itself isn't persisted, matching the pre-tagged-union code (its handle/pending-work
-        // fields were never persisted either, since a CoroutineHandle can't survive a save/load);
-        // resuming from NotStarted just re-runs the side-effect-free gather phase, which is safe.
+        // phase isn't persisted, since the run belongs to the JobTracker, which saves it if it can;
+        // resuming from NotStarted continues that run or starts a new one.
     }
 
     public override bool TryMakePreToilReservations(bool errorOnFailed) =>
@@ -35,7 +46,7 @@ internal sealed class JobDriver_ManagingAtManagingStation : JobDriver
     {
         _ = this.FailOnDespawnedNullOrForbidden(TargetIndex.A);
         _ = this.FailOn(() =>
-            Manager.For(pawn.Map).JobTracker.NextJob == null
+            !Manager.For(pawn.Map).JobTracker.HasWork
             && phase is JobDriverPhase.NotStarted or JobDriverPhase.NoWorkFound
         );
         yield return Toils_Goto.GotoThing(TargetIndex.A, PathEndMode.InteractionCell);
@@ -49,7 +60,7 @@ internal sealed class JobDriver_ManagingAtManagingStation : JobDriver
         // if made to by player, keep doing that untill we're out of jobs
         yield return Toils_Jump.JumpIf(
             manage,
-            () => GetActor().CurJob.playerForced && Manager.For(Map).JobTracker.NextJob != null
+            () => GetActor().CurJob.playerForced && Manager.For(Map).JobTracker.HasWork
         );
     }
 
@@ -79,12 +90,78 @@ internal sealed class JobDriver_ManagingAtManagingStation : JobDriver
     ) => Math.Min(workDone + managingSpeed, workNeeded * GatherPhaseFraction);
 
     /// <summary>
-    /// The execute phase is meant to finish instantly rather than making the pawn stand
-    /// around for the rest of the timer, but the pawn should still receive the full skill
-    /// experience that timer would have granted; this computes the lump-sum catch-up amount.
+    /// Advances <paramref name="workDone"/> during the execute phase, holding it at
+    /// <paramref name="workNeeded"/> if executing takes longer than the rest of the timer.
+    /// </summary>
+    internal static float AdvanceWorkDoneWhileExecuting(
+        float workDone,
+        float managingSpeed,
+        float workNeeded
+    ) => Math.Min(workDone + managingSpeed, workNeeded);
+
+    /// <summary>
+    /// The skill experience gained per tick of managing. It is given for every tick the pawn
+    /// spends managing, including those where the progress is held because gathering or executing
+    /// takes long, so such a job grants more experience.
+    /// </summary>
+    internal static float ComputeSkillGainPerTick(float managingSpeed) =>
+        managingSpeed * SkillTuning.XpPerTickDefault;
+
+    /// <summary>
+    /// The pawn doesn't stand around for the rest of the timer once the execute phase is done,
+    /// but still receives the skill experience the rest of the timer would have granted; this
+    /// computes that lump sum.
     /// </summary>
     internal static float ComputeCatchUpSkillGain(float workDone, float workNeeded) =>
-        Math.Max(0f, workNeeded - workDone) * 0.11f;
+        Math.Max(0f, workNeeded - workDone) * SkillTuning.XpPerTickDefault;
+
+    /// <summary>
+    /// Whether a managing pawn is hungry enough to take a break. A pawn the player ordered to
+    /// manage keeps at it for longer.
+    /// </summary>
+    internal static bool IsHungryEnoughForBreak(HungerCategory category, bool playerForced) =>
+        category >= (playerForced ? HungerCategory.UrgentlyHungry : HungerCategory.Hungry);
+
+    /// <summary>
+    /// Whether a managing pawn is tired enough to take a break. A pawn the player ordered to
+    /// manage keeps at it for longer.
+    /// </summary>
+    internal static bool IsTiredEnoughForBreak(RestCategory category, bool playerForced) =>
+        category >= (playerForced ? RestCategory.VeryTired : RestCategory.Tired);
+
+    /// <summary>
+    /// Has the pawn switch to eating or sleeping if it needs to and can. GetPriority leaves out
+    /// pawns that vanilla wouldn't have eat or sleep now, such as ones scheduled to work instead of
+    /// sleeping.
+    /// </summary>
+    /// <returns>
+    /// Whether this job has ended because of that, after which the driver must not do anything more.
+    /// </returns>
+    private bool TryTakeBreak()
+    {
+        var playerForced = job.playerForced;
+        if (
+            pawn.needs?.food is { } food
+            && IsHungryEnoughForBreak(food.CurCategory, playerForced)
+            && getFood.GetPriority(pawn) >= MinFoodPriority
+        )
+        {
+            pawn.jobs.CheckForJobOverride(MinFoodPriority);
+            if (pawn.jobs.curDriver != this)
+            {
+                return true;
+            }
+        }
+        if (
+            pawn.needs?.rest is { } rest
+            && IsTiredEnoughForBreak(rest.CurCategory, playerForced)
+            && getRest.GetPriority(pawn) >= MinRestPriority
+        )
+        {
+            pawn.jobs.CheckForJobOverride(MinRestPriority);
+        }
+        return pawn.jobs.curDriver != this;
+    }
 
     private Toil? Manage(TargetIndex targetIndex)
     {
@@ -118,7 +195,7 @@ internal sealed class JobDriver_ManagingAtManagingStation : JobDriver
             defaultCompleteMode = ToilCompleteMode.Never,
             initAction = () =>
             {
-                ColonyManagerReduxMod.Instance.LogVerboseMessage(
+                ColonyManagerReduxMod.Instance.LogVerboseMessage(() =>
                     $"Pawn {pawn.Name} began toiling with managing at {station.Label}."
                 );
 
@@ -129,38 +206,45 @@ internal sealed class JobDriver_ManagingAtManagingStation : JobDriver
             },
             tickAction = () =>
             {
+                if (pawn.IsHashIntervalTick(BreakCheckInterval) && TryTakeBreak())
+                {
+                    return;
+                }
+
                 // Gathering doesn't change anything in the game, so it can start immediately
                 // instead of waiting for the pawn's timer to reach any particular point. Falls
                 // through (no return) so the resulting phase is handled in this same tick.
                 if (phase is JobDriverPhase.NotStarted)
                 {
-                    phase = StartGathering();
+                    var jobTracker = Manager.For(pawn.Map).JobTracker;
+                    if (jobTracker.Run is { IsPaused: false })
+                    {
+                        // Only one manager may run a map's jobs at a time.
+                        EndJobWith(JobCondition.Incompletable);
+                        return;
+                    }
+                    phase = StartWorking(jobTracker);
                 }
 
                 switch (phase)
                 {
-                    case JobDriverPhase.Gathering gathering:
-                        TickGathering(gathering);
+                    case JobDriverPhase.Working { Run: var run }:
+                        TickWorking(run);
                         break;
                     case JobDriverPhase.NoWorkFound:
                         TickNoWorkFound();
-                        break;
-                    case JobDriverPhase.Executing executing:
-                        TickExecuting(executing);
                         break;
                     default:
                         // NotStarted: unreachable, just transitioned away from this above.
                         break;
                 }
 
-                JobDriverPhase StartGathering()
+                JobDriverPhase StartWorking(JobTracker jobTracker)
                 {
-                    ColonyManagerReduxMod.Instance.LogVerboseMessage(
-                        $"Setting up a job's gather phase due to pawn {pawn.Name} toiling with managing at {station.Label} having managing speed {managingSpeed}..."
+                    ColonyManagerReduxMod.Instance.LogVerboseMessage(() =>
+                        $"Setting up a run due to pawn {pawn.Name} toiling with managing at {station.Label} having managing speed {managingSpeed}..."
                     );
-                    AnyBoxed<JobTracker.PendingJobWork?> pendingWork = new(null);
-                    var coroutine = Manager.For(pawn.Map).TryGatherWork(pendingWork);
-                    if (coroutine == null)
+                    if (jobTracker.ContinueOrStartRun(mayExecute: false) is not { } run)
                     {
                         ColonyManagerReduxMod.Instance.LogVerboseMessage(
                             $"...there was no job to do."
@@ -168,63 +252,68 @@ internal sealed class JobDriver_ManagingAtManagingStation : JobDriver
                         return new JobDriverPhase.NoWorkFound();
                     }
 
-                    var startTick = Find.TickManager.TicksGame;
-                    ColonyManagerReduxMod.Instance.LogVerboseMessage(
-                        $"...job's gather phase started @ game tick {startTick}."
-                    );
-                    var handle = MultiTickCoroutineManager.StartCoroutine(
-                        coroutine,
-                        debugHandle: "JobDriver_ManagingAtManagingStation.Gather"
-                    );
-                    return new JobDriverPhase.Gathering(handle, pendingWork, startTick);
+                    // A new run has no progress, while workDone can have been loaded from a save.
+                    workDone = Math.Max(workDone, run.WorkProgress * workNeeded);
+                    return new JobDriverPhase.Working(run);
                 }
 
                 // Advances the progress bar/skill learning while waiting for the execute phase
                 // to be allowed to start, or reports that it's time to move on. Shared between
-                // the Gathering and NoWorkFound phases, which both just wait out the same gate.
+                // the Working and NoWorkFound phases, which both just wait out the same gate.
                 bool ReadyToAdvance(bool gatherCompleted)
                 {
                     if (ShouldStartExecutePhase(gatherCompleted, workDone, workNeeded))
                     {
                         return true;
                     }
-                    intlSkill.Learn(managingSpeed * 0.11f);
+                    intlSkill.Learn(ComputeSkillGainPerTick(managingSpeed));
                     workDone = AdvanceWorkDoneWhileWaiting(workDone, managingSpeed, workNeeded);
                     return false;
                 }
 
-                void TickGathering(JobDriverPhase.Gathering gathering)
+                void TickWorking(ManagerRun run)
                 {
-                    if (!ReadyToAdvance(gathering.Handle.IsCompleted))
+                    if (run.IsCancelled)
                     {
+                        // Any other due job is a new run, for which the pawn starts managing again.
+                        ReadyForNextToil();
                         return;
                     }
 
-                    if (gathering.PendingWork.Value == null)
+                    if (run.IsCompleted)
                     {
-                        // The gather phase's recursive "try next job" chain can bottom out
-                        // without ever populating PendingWork.Value (e.g. every remaining
-                        // candidate job errored out during gather) - treat that the same as
-                        // "no work" rather than trying to execute a null pending-work value.
-                        phase = new JobDriverPhase.NoWorkFound();
+                        if (!run.HasGathered)
+                        {
+                            // The gather phase's recursive "try next job" chain can bottom out
+                            // without finding any work (e.g. every remaining candidate job errored
+                            // out during gather).
+                            phase = new JobDriverPhase.NoWorkFound();
+                            return;
+                        }
+
+                        ColonyManagerReduxMod.Instance.LogVerboseMessage(() =>
+                            $"Pawn {pawn.Name} toiling with managing at {station.Label} having managing speed {managingSpeed} completed a run that took {run.TicksWorked} ticks of work"
+                        );
+                        ManagerLessons.Notify_ManagingWorkDone();
+                        FinishInstantly();
                         return;
                     }
 
-                    ColonyManagerReduxMod.Instance.LogVerboseMessage(
-                        $"Setting up a job's execute phase due to pawn {pawn.Name} toiling with managing at {station.Label}..."
-                    );
-                    var executeCoroutine = Manager
-                        .For(pawn.Map)
-                        .TryExecuteWork(gathering.PendingWork.Value);
-                    var executeHandle = MultiTickCoroutineManager.StartCoroutine(
-                        executeCoroutine,
-                        debugHandle: "JobDriver_ManagingAtManagingStation.Execute"
-                    );
-                    phase = new JobDriverPhase.Executing(
-                        executeHandle,
-                        gathering.PendingWork.Value,
-                        gathering.StartTick
-                    );
+                    if (run.IsExecuting || run.MayExecute)
+                    {
+                        intlSkill.Learn(ComputeSkillGainPerTick(managingSpeed));
+                        workDone = AdvanceWorkDoneWhileExecuting(
+                            workDone,
+                            managingSpeed,
+                            workNeeded
+                        );
+                    }
+                    else if (ReadyToAdvance(run.HasGathered))
+                    {
+                        run.MayExecute = true;
+                    }
+                    // Kept up to date for when the game is saved.
+                    run.WorkProgress = workDone / workNeeded;
                 }
 
                 void TickNoWorkFound()
@@ -233,21 +322,6 @@ internal sealed class JobDriver_ManagingAtManagingStation : JobDriver
                     {
                         FinishInstantly();
                     }
-                }
-
-                void TickExecuting(JobDriverPhase.Executing executing)
-                {
-                    if (!executing.Handle.IsCompleted)
-                    {
-                        return;
-                    }
-
-                    var tickCount = Find.TickManager.TicksGame - executing.StartTick;
-                    ColonyManagerReduxMod.Instance.LogVerboseMessage(
-                        $"Pawn {pawn.Name} toiling with managing at {station.Label} having managing speed {managingSpeed} took {tickCount} ticks to complete"
-                    );
-
-                    FinishInstantly();
                 }
 
                 void FinishInstantly()
@@ -260,24 +334,13 @@ internal sealed class JobDriver_ManagingAtManagingStation : JobDriver
         };
         toil.AddFinishAction(() =>
         {
-            switch (phase)
+            if (phase is JobDriverPhase.Working { Run: { IsCompleted: false } run })
             {
-                case JobDriverPhase.Executing { Handle.IsCompleted: false } executing:
-                    ColonyManagerReduxMod.Instance.LogVerboseMessage(
-                        $"Cancelling managing job's execute phase because pawn {pawn.Name} toiling with managing at {station.Label} was interrupted."
-                    );
-                    executing.Handle.Cancel();
-                    break;
-                case JobDriverPhase.Gathering { Handle.IsCompleted: false } gathering:
-                    ColonyManagerReduxMod.Instance.LogVerboseMessage(
-                        $"Cancelling managing job's gather phase because pawn {pawn.Name} toiling with managing at {station.Label} was interrupted."
-                    );
-                    gathering.Handle.Cancel();
-                    break;
-                default:
-                    // NotStarted (nothing to cancel yet), NoWorkFound (no coroutine involved),
-                    // or a completed handle (nothing left to cancel).
-                    break;
+                ColonyManagerReduxMod.Instance.LogVerboseMessage(() =>
+                    $"Pausing the run because pawn {pawn.Name} toiling with managing at {station.Label} was interrupted."
+                );
+                run.WorkProgress = workDone / workNeeded;
+                run.Pause();
             }
         });
 

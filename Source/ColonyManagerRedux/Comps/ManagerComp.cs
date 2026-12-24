@@ -1,5 +1,5 @@
 // ManagerComp.cs
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2025 Alexander Krivács Schrøder
 
 namespace ColonyManagerRedux;
 
@@ -44,6 +44,12 @@ public abstract class ManagerComp
     /// Called every update cycle. Override to provide per-update logic.
     /// </summary>
     public virtual void CompUpdate() { }
+
+    /// <summary>
+    /// Called after a job has been deleted from the manager's job tracker.
+    /// </summary>
+    /// <param name="job">The deleted job.</param>
+    public virtual void Notify_JobDeleted(ManagerJob job) { }
 
     /// <summary>
     /// Called to expose data for saving/loading. Override to provide custom serialization logic.

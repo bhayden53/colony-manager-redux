@@ -1,5 +1,5 @@
 // ManagerCompProperties.cs
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2025 Alexander Krivács Schrøder
 
 namespace ColonyManagerRedux;
 
@@ -21,10 +21,7 @@ public class ManagerCompProperties
     /// <returns>An enumerable of error messages, if any.</returns>
     public virtual IEnumerable<string> ConfigErrors(ManagerDef parentDef)
     {
-        if (parentDef == null)
-        {
-            throw new ArgumentNullException(nameof(parentDef));
-        }
+        ArgumentNullException.ThrowIfNull(parentDef);
 
         if (compClass == null)
         {

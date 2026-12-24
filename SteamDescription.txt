@@ -1,0 +1,62 @@
+[b]Colony Manager Redux[/b] lets you assign tedious managerial tasks to your colonists instead of doing them by hand. You configure the resource you want and how much of it to maintain, and the mod, along with a colonist with the manager work type, takes care of the rest. It's a spiritual successor to Fluffy's Colony Manager, built as a separate, actively maintained project.
+
+[h2]Features[/h2]
+Out of the box, the mod has the following manager jobs:
+
+[b]Hunting[/b]: Set how much meat you want, and which kinds of animals you want to hunt, and watch your hunters take care of it.
+[b]Forestry[/b]: Set how much wood you want, and which kinds of trees you want to chop, and the plant cutters take care of the rest.
+[b]Forestry (clearing)[/b]: Mark an area for clearing, like the immediate outside of your colony, and watch your enemies having nothing to take cover behind the next time you're raided!
+[b]Livestock[/b]: Takes care of taming, culling (butchering, releasing, sterilizing, or trading away excess), training and corralling your animals according to your specifications.
+[b]Foraging[/b]: Set how much you want of berries/herbal medicine/mushrooms, and watch your colonists go out and collect it.
+[b]Resource gathering[/b]: Set how much steel/silver/gold/jade/stone/etc. you want, and watch your colonists haul chunks for processing, mine, and run deep drills to get the resources you're after automatically.
+[b]Power[/b]: Keeps an eye on your colony's power production, consumption and battery storage, and warns you if things are looking unbalanced.
+[b]Production[/b]: Pick a recipe and the manager keeps a work table running it for you, either maintaining a stock of its product or consuming a surplus of some other resource; production jobs can even be chained together so raw materials flow automatically down a production chain.
+[b]Trading[/b]: Pick what you want to sell and buy, and how much of it to keep in stock, and a colonist trades with visiting caravans and orbital traders for you, either automatically or by opening the trade dialog pre-filled for you to review. Works with Realistic Orbital Trade.
+
+Manager jobs and tabs are Def-based, so third party mods can add their own; see the [i]For modders[/i] section below.
+
+Beyond the jobs themselves, the mod includes:
+[list]
+[*][b]Lessons[/b] for the game's learning helper, which explain how the mod works and what each manager tab is for as you start using them.
+[*]A dedicated [b]Job Defaults[/b] settings tab to configure the defaults new jobs start with, plus extensive per-job settings and performance settings to control how much work the mod does per tick.
+[*][b]Import/export[/b] for individual jobs, plus reusable [b]templates[/b] you can save and automatically apply to future colonies.
+[*][b]Activity logging[/b] and [b]history graphs[/b] for each job, so you can see what the mod's been doing and how your stockpiles have trended over time.
+[*]Manager work is a high-priority work type (placed between Warden and Handle), since managing the colony is important work.
+[*]If a gravship has a manager database facility built on it, its manager jobs travel with it when it launches and lands, and you're asked which set of jobs to keep if the map it lands on already has its own.
+[*]Guest animals (such as those from Royalty quests) are handled by the livestock job without being fully managed — they're not counted against targets and won't be automatically slaughtered.
+[*]Optional integrations add extra functionality when [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3264193512]AAAA[/url] (area evacuation on danger), [url=https://steamcommunity.com/sharedfiles/filedetails/?id=2830943477]Animal Genetics[/url], [url=https://steamcommunity.com/sharedfiles/filedetails/?id=2904429048]Easy Upgrades (Continued)[/url] (upgrade or downgrade manager desks in place), [url=https://steamcommunity.com/sharedfiles/filedetails/?id=2894401734]EndlessGrowth[/url] (production skill ranges above 20), [url=https://steamcommunity.com/sharedfiles/filedetails/?id=1629854111]Kill For Me[/url] (hunting jobs can send animal packs after their targets), [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3520130671]Nice Bill Tab[/url] (managed bills locked in its bills tab) or [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3525414162]TD Enhancement Pack - Continued[/url] (areas marked not for colonists or animals are hidden from the matching area pickers) are also loaded.
+[/list]
+I intend to keep adding features (and feature requests) and fixing bugs going forward, so make sure you report any bugs you encounter and request any new features you want! See the [url=https://steamcommunity.com/sharedfiles/filedetails/changelog/3310027356]change notes[/url] for a full history of changes.
+
+The mod can be added to a game at any time. Removing the mod should be fine as well, at least it has been in my own testing. There will be a fairly large list of once-off errors when first loading such a save, however, due to the way Rimworld's save system works.
+
+[h2]For modders[/h2]
+So, you want to add your own manager job/tab to the mod? Awesome! I've written a small set of articles on how to do this on the [url=https://github.com/ilyvion/colony-manager-redux/wiki/Adding-a-custom-manager-feature]Wiki[/url], and you're also free to come ask me any questions you may have on my [url=https://discord.gg/J9Q78avHgM]Discord server[/url] and I also hang out in the RimWorld discord.
+
+[h2]Troubleshooting[/h2]
+
+See this [url=https://steamcommunity.com/workshop/filedetails/discussion/3310027356/4760955347171625125/]troubleshooting guide[/url].
+
+[h1]Translations[/h1]
+[list]
+[*] [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3371946696]Chinese[/url] by [url=https://steamcommunity.com/profiles/76561198986560305]Akiu[/url]
+[/list]
+Want your translation in this list? Release a translation mod (i.e. a mod with only a Languages folder, [i]not a copy of this entire mod + the translation[/i]) for this mod, and notify me of its existence, and I'll add it to the list. Please license your translation mod in such a way that someone else can take over if you are no longer interested in doing the work at a later date.
+
+Translations from the original Colony Manager are no longer included, since too much has changed for them to stay accurate.
+
+[h1]Attributions[/h1]
+Parts of this mod were created by, or derived from works created by;
+
+[list]
+[*]Smashicons: top hat icon used in mod preview and mod icon graphics ([url=https://www.flaticon.com/authors/smashicons]BY-NC[/url])
+[*][url=https://steamcommunity.com/id/jeonggihun]jeonggihun[/url]: new textures for the work benches and AI manager based on the [url=https://steamcommunity.com/sharedfiles/filedetails/?id=2603340242][JGH] Colony Manager retexture[/url] mod. Used with permission; license unknown.
+[/list]
+
+[h1]Source code[/h1]
+Source code can be found on [url=https://github.com/ilyvion/colony-manager-redux/]GitHub[/url]. Report any bugs or feature suggestions/requests on the [url=https://github.com/ilyvion/colony-manager-redux/issues]issue tracker[/url].
+
+[h1]Like my work?[/h1]
+[url=https://ko-fi.com/ilyvion][img]https://alexanderschroeder.net/files/steam/kofi_brandasset/support_me_on_kofi_beige.png[/img][/url]
+
+Feel free to [url=https://discord.gg/J9Q78avHgM]join my Discord server[/url] if you want to talk to me (and other members) about my projects, or just to hang out, I guess. :)

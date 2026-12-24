@@ -1,6 +1,6 @@
 ﻿// ManagerTab_Forestry.cs
 // Copyright Karel Kroeze, 2018-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 using ilyvion.Laboratory.UI;
 using static ColonyManagerRedux.Constants;
@@ -71,7 +71,7 @@ internal sealed class ManagerTab_Forestry(Manager manager)
             ref position,
             width,
             DrawJobType,
-            "ColonyManagerRedux.Forestry.JobType".Translate()
+            LanguageData.Forestry.JobType.Self
         );
 
         if (SelectedForestryJob.Type == ForestryJobType.ClearArea)
@@ -82,7 +82,7 @@ internal sealed class ManagerTab_Forestry(Manager manager)
                 ref position,
                 width,
                 DrawClearArea,
-                "ColonyManagerRedux.Forestry.JobType.ClearArea".Translate()
+                LanguageData.Forestry.JobType.Of(ForestryJobType.ClearArea)
             );
         }
 
@@ -94,7 +94,7 @@ internal sealed class ManagerTab_Forestry(Manager manager)
                 ref position,
                 width,
                 DrawThreshold,
-                "ColonyManagerRedux.Threshold".Translate()
+                LanguageData.Threshold.Self
             );
             DrawSection(
                 ForestOptions,
@@ -102,7 +102,7 @@ internal sealed class ManagerTab_Forestry(Manager manager)
                 ref position,
                 width,
                 DrawAreaRestriction,
-                "ColonyManagerRedux.Forestry.LoggingArea".Translate()
+                LanguageData.Forestry.LoggingArea
             );
             DrawSection(ForestOptions, "AllowSaplings", ref position, width, DrawAllowSaplings);
         }
@@ -115,32 +115,16 @@ internal sealed class ManagerTab_Forestry(Manager manager)
             out position,
             out width
         );
-        var refreshRect = new Rect(
-            position.x + width - SmallIconSize - (2 * Margin),
-            position.y + Margin,
-            SmallIconSize,
-            SmallIconSize
+        var (refresh, toggleLock) = Utilities_TargetList.DrawHeaderButtons(
+            position,
+            width,
+            SelectedForestryJob.PlantsLockedToMap
         );
-        if (Widgets.ButtonImage(refreshRect, Resources.Refresh, Color.grey))
+        if (refresh)
         {
             SelectedForestryJob.RefreshAllTrees();
         }
-
-        var padlockRect = new Rect(
-            refreshRect.x - (SmallIconSize + 1) - (2 * Margin),
-            position.y + Margin,
-            SmallIconSize + 1,
-            SmallIconSize
-        );
-        if (
-            Widgets.ButtonImage(
-                padlockRect,
-                SelectedForestryJob.PlantsLockedToMap
-                    ? Resources.PadlockClosed
-                    : Resources.PadlockOpen,
-                Color.grey
-            )
-        )
+        if (toggleLock)
         {
             SelectedForestryJob.PlantsLockedToMap = !SelectedForestryJob.PlantsLockedToMap;
         }
@@ -149,38 +133,12 @@ internal sealed class ManagerTab_Forestry(Manager manager)
             ref position,
             width,
             DrawTreeShortcuts,
-            "ColonyManagerRedux.Forestry.Trees".Translate()
+            LanguageData.Forestry.Trees.Self
         );
         Widgets_Section.Section(ref position, width, DrawTreeList);
         Widgets_Section.EndSectionColumn("Forestry.Trees", position);
 
-        // do the button
-        if (!SelectedForestryJob.IsManaged)
-        {
-            if (Widgets.ButtonText(buttonRect, "ColonyManagerRedux.Common.Manage".Translate()))
-            {
-                // activate job, add it to the stack
-                SelectedForestryJob.IsManaged = true;
-                Manager.JobTracker.Add(SelectedForestryJob);
-
-                // refresh source list
-                Refresh();
-            }
-        }
-        else
-        {
-            if (Widgets.ButtonText(buttonRect, "ColonyManagerRedux.Common.Delete".Translate()))
-            {
-                // inactivate job, remove from the stack.
-                Manager.JobTracker.Delete(SelectedForestryJob);
-
-                // remove content from UI
-                Selected = MakeNewJob();
-
-                // refresh source list
-                Refresh();
-            }
-        }
+        DrawManageDeleteButton(buttonRect);
     }
 
     public override void DrawLocalListEntry(
@@ -202,8 +160,8 @@ internal sealed class ManagerTab_Forestry(Manager manager)
         ((ManagerJob_Forestry)job).Type switch
         {
             ForestryJobType.Logging => base.GetSubLabel(job),
-            ForestryJobType.ClearArea => "ColonyManagerRedux.Forestry.Clear"
-                .Translate(string.Join(", ", job.Targets))
+            ForestryJobType.ClearArea => LanguageData
+                .Forestry.Clear(string.Join(", ", job.Targets))
                 .Resolve(),
             _ => throw new NotImplementedException(),
         };
@@ -215,8 +173,8 @@ internal sealed class ManagerTab_Forestry(Manager manager)
         // NOTE: AllowSaplings logic is the reverse from the label that is shown to the user.
         Utilities.DrawToggle(
             rowRect,
-            "ColonyManagerRedux.Forestry.AllowSaplings".Translate(),
-            "ColonyManagerRedux.Forestry.AllowSaplings.Tip".Translate(),
+            LanguageData.Forestry.AllowSaplings.Self,
+            LanguageData.Forestry.AllowSaplings.Tip,
             !job.AllowSaplings,
             () => job.AllowSaplings = false,
             () => job.AllowSaplings = true
@@ -230,6 +188,7 @@ internal sealed class ManagerTab_Forestry(Manager manager)
             width,
             ref job.LoggingArea,
             ref job.InvertLoggingArea,
+            AreaPurpose.Colonists,
             5,
             Manager
         );
@@ -238,7 +197,12 @@ internal sealed class ManagerTab_Forestry(Manager manager)
     {
         var start = pos;
         var rowRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
-        AreaAllowedGUI.DoAllowedAreaSelectorsMC(rowRect, ref job.ClearAreas, Manager);
+        AreaAllowedGUI.DoAllowedAreaSelectorsMC(
+            rowRect,
+            ref job.ClearAreas,
+            AreaPurpose.Colonists,
+            Manager
+        );
         pos.y += ListEntryHeight;
 
         return pos.y - start.y;
@@ -256,7 +220,7 @@ internal sealed class ManagerTab_Forestry(Manager manager)
     {
         // type of job;
         // clear clear area | logging
-        var types = (ForestryJobType[])Enum.GetValues(typeof(ForestryJobType));
+        var types = Enum.GetValues<ForestryJobType>();
 
         var cellWidth = width / types.Length;
 
@@ -266,8 +230,8 @@ internal sealed class ManagerTab_Forestry(Manager manager)
         {
             Utilities.DrawToggle(
                 cellRect,
-                $"ColonyManagerRedux.Forestry.JobType.{type}".Translate(),
-                $"ColonyManagerRedux.Forestry.JobType.{type}.Tip".Translate(),
+                LanguageData.Forestry.JobType.Of(type),
+                LanguageData.Forestry.JobType.Tip(type),
                 job.Type == type,
                 () => job.Type = type,
                 () => { },
@@ -282,25 +246,17 @@ internal sealed class ManagerTab_Forestry(Manager manager)
     public float DrawThreshold(ManagerJob_Forestry job, Vector2 pos, float width)
     {
         var start = pos;
-        var currentCount = job.TriggerThreshold.GetCurrentCount();
+        var currentCount = job.TriggerThreshold.CurrentCountLabel;
         _ = job.CachedCurrentDesignatedCount.DoUpdateIfNeeded();
-        var designatedCount = job.CachedCurrentDesignatedCount.Value;
+        var designatedCount = job.CachedCurrentDesignatedCount.CountLabel();
         var targetLabel = job.TriggerThreshold.TargetLabel;
 
         job.TriggerThreshold.DrawTriggerConfig(
             ref pos,
             width,
             ListEntryHeight,
-            "ColonyManagerRedux.Forestry.TargetCount".Translate(
-                currentCount,
-                designatedCount,
-                targetLabel
-            ),
-            "ColonyManagerRedux.Forestry.TargetCountTooltip".Translate(
-                currentCount,
-                designatedCount,
-                targetLabel
-            ),
+            LanguageData.Forestry.TargetCount(currentCount, designatedCount, targetLabel),
+            LanguageData.Forestry.TargetCountTooltip(currentCount, designatedCount, targetLabel),
             job.Designations,
             delegate
             {
@@ -312,21 +268,17 @@ internal sealed class ManagerTab_Forestry(Manager manager)
         Utilities.DrawToggle(
             ref pos,
             width,
-            "ColonyManagerRedux.SyncFilterAndAllowed".Translate(),
-            "ColonyManagerRedux.Forestry.SyncFilterAndAllowed.Tip".Translate(),
-            ref SelectedForestryJob.SyncFilterAndAllowed
+            LanguageData.SyncFilterAndAllowed,
+            LanguageData.Forestry.SyncFilterAndAllowed.Tip,
+            ref job.SyncFilterAndAllowed
         );
-        Utilities.DrawReachabilityToggle(
-            ref pos,
-            width,
-            ref SelectedForestryJob.ShouldCheckReachable
-        );
+        Utilities.DrawReachabilityToggle(ref pos, width, ref job.ShouldCheckReachable);
         Utilities.DrawToggle(
             ref pos,
             width,
-            "ColonyManagerRedux.Threshold.PathBasedDistance".Translate(),
-            "ColonyManagerRedux.Threshold.PathBasedDistance.Tip".Translate(),
-            ref SelectedForestryJob.UsePathBasedDistance,
+            LanguageData.Threshold.PathBasedDistance.Self,
+            LanguageData.Threshold.PathBasedDistance.Tip,
+            ref job.UsePathBasedDistance,
             true
         );
 
@@ -345,145 +297,101 @@ internal sealed class ManagerTab_Forestry(Manager manager)
             (plantDef, allow) => SelectedForestryJob.SetTreeAllowed(plantDef, allow),
             plantDef => plantDef.LabelCap,
             plantDef => new TipSignal(() => GetTreeTooltip(plantDef), plantDef.GetHashCode()),
-            (rect, plantDef) => Widgets.InfoCardButton(rect, plantDef)
+            (rect, plantDef) => Widgets.InfoCardButton(rect, plantDef),
+            search: _treeSearch
         );
     }
 
-    private readonly List<ThingDef> _tmpThings = [];
+    private readonly QuickSearchWidget _treeSearch = new();
+
+    internal static bool IsTreeOfCategory(ThingDef plant, TreeCategory category) =>
+        plant.plant?.treeCategory == category;
+
+    // Anything that drops wood, or has the wood harvest tag.
+    internal static bool IsWoodTree(ThingDef plant) =>
+        plant.plant?.harvestTag == "Wood" || plant.plant?.harvestedThingDef == ThingDefOf.WoodLog;
+
+    internal static bool IsFlammable(ThingDef plant) => plant.BaseFlammability > 0;
+
+    internal static bool IsUgly(ThingDef plant) =>
+        plant.statBases.GetStatValueFromList(StatDefOf.Beauty, 0) < 0;
+
+    internal static bool ProvidesCover(ThingDef plant) =>
+        plant.Fillage == FillCategory.Full
+        || (plant.Fillage == FillCategory.Partial && plant.fillPercent > 0);
+
+    internal static readonly ShortcutCategory<ThingDef>[] _treeShortcuts =
+    [
+        new(
+            LanguageData.Keys.Forestry.Mini.Self,
+            LanguageData.Keys.Forestry.Mini.Tip,
+            p => IsTreeOfCategory(p, TreeCategory.Mini)
+        ),
+        new(
+            LanguageData.Keys.Forestry.Full.Self,
+            LanguageData.Keys.Forestry.Full.Tip,
+            p => IsTreeOfCategory(p, TreeCategory.Full)
+        ),
+        new(
+            LanguageData.Keys.Forestry.Super.Self,
+            LanguageData.Keys.Forestry.Super.Tip,
+            p => IsTreeOfCategory(p, TreeCategory.Super)
+        ),
+    ];
+
+    internal static readonly ShortcutCategory<ThingDef>[] _clearAreaTreeShortcuts =
+    [
+        new(
+            LanguageData.Keys.Forestry.Trees.Self,
+            LanguageData.Keys.Forestry.Trees.Tip,
+            IsWoodTree
+        ),
+        new(
+            LanguageData.Keys.Forestry.Flammable.Self,
+            LanguageData.Keys.Forestry.Flammable.Tip,
+            IsFlammable
+        ),
+        new(LanguageData.Keys.Forestry.Ugly.Self, LanguageData.Keys.Forestry.Ugly.Tip, IsUgly),
+        new(
+            LanguageData.Keys.Forestry.ProvidesCover.Self,
+            LanguageData.Keys.Forestry.ProvidesCover.Tip,
+            ProvidesCover
+        ),
+    ];
 
     public float DrawTreeShortcuts(Vector2 pos, float width)
     {
-        using var _ = new DoOnDispose(_tmpThings.Clear);
-
-        var start = pos;
-        var rowRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
+        var allTrees = SelectedForestryJob.AllPlants;
         var allowedTrees = SelectedForestryJob.AllowedTrees;
-        var allPlants = SelectedForestryJob.AllPlants;
+        void SetAllowed(ThingDef tree, bool allow)
+        {
+            SelectedForestryJob.SetTreeAllowed(tree, allow);
+        }
 
-        DrawShortcutToggle(
-            allPlants,
+        var height = DrawShortcutRows(
+            pos,
+            width,
+            allTrees,
             allowedTrees,
-            (t, v) => SelectedForestryJob.SetTreeAllowed(t, v),
-            rowRect,
-            "ColonyManagerRedux.Shortcuts.All",
-            null
-        );
-
-        // toggle mini
-        rowRect.y += ListEntryHeight;
-        _tmpThings.Clear();
-        _tmpThings.AddRange(allPlants.Where(p => p.plant?.treeCategory == TreeCategory.Mini));
-        DrawShortcutToggle(
-            _tmpThings,
-            allowedTrees,
-            (p, v) => SelectedForestryJob.SetTreeAllowed(p, v),
-            rowRect,
-            "ColonyManagerRedux.Forestry.Mini",
-            null
-        );
-
-        // toggle full
-        rowRect.y += ListEntryHeight;
-        _tmpThings.Clear();
-        _tmpThings.AddRange(allPlants.Where(p => p.plant?.treeCategory == TreeCategory.Full));
-        DrawShortcutToggle(
-            _tmpThings,
-            allowedTrees,
-            (p, v) => SelectedForestryJob.SetTreeAllowed(p, v),
-            rowRect,
-            "ColonyManagerRedux.Forestry.Full",
-            null
-        );
-
-        // toggle super
-        rowRect.y += ListEntryHeight;
-        _tmpThings.Clear();
-        _tmpThings.AddRange(allPlants.Where(p => p.plant?.treeCategory == TreeCategory.Super));
-        DrawShortcutToggle(
-            _tmpThings,
-            allowedTrees,
-            (p, v) => SelectedForestryJob.SetTreeAllowed(p, v),
-            rowRect,
-            "ColonyManagerRedux.Forestry.Super",
-            null
+            SetAllowed,
+            _treeShortcuts
         );
 
         if (SelectedForestryJob.Type == ForestryJobType.ClearArea)
         {
-            // trees (anything that drops wood, or has the correct harvest tag).
-            rowRect.y += ListEntryHeight;
-            _tmpThings.Clear();
-            _tmpThings.AddRange(
-                allPlants.Where(tree =>
-                    tree.plant.harvestTag == "Wood"
-                    || tree.plant.harvestedThingDef == ThingDefOf.WoodLog
-                )
-            );
-            DrawShortcutToggle(
-                _tmpThings,
+            pos.y += height;
+            height += DrawShortcutRows(
+                pos,
+                width,
+                allTrees,
                 allowedTrees,
-                (t, v) => SelectedForestryJob.SetTreeAllowed(t, v),
-                rowRect,
-                "ColonyManagerRedux.Forestry.Trees",
-                "ColonyManagerRedux.Forestry.Trees.Tip"
-            );
-
-            // flammable (probably all - might be modded stuff).
-            rowRect.y += ListEntryHeight;
-            _tmpThings.Clear();
-            _tmpThings.AddRange(allPlants.Where(tree => tree.BaseFlammability > 0));
-            if (_tmpThings.Count != allPlants.Count)
-            {
-                DrawShortcutToggle(
-                    _tmpThings,
-                    allowedTrees,
-                    (t, v) => SelectedForestryJob.SetTreeAllowed(t, v),
-                    rowRect,
-                    "ColonyManagerRedux.Forestry.Flammable",
-                    "ColonyManagerRedux.Forestry.Flammable.Tip"
-                );
-                rowRect.y += ListEntryHeight;
-            }
-
-            // ugly (possibly none - modded stuff).
-            _tmpThings.Clear();
-            _tmpThings.AddRange(
-                allPlants.Where(tree =>
-                    tree.statBases.GetStatValueFromList(StatDefOf.Beauty, 0) < 0
-                )
-            );
-            if (!_tmpThings.NullOrEmpty())
-            {
-                DrawShortcutToggle(
-                    _tmpThings,
-                    allowedTrees,
-                    (t, v) => SelectedForestryJob.SetTreeAllowed(t, v),
-                    rowRect,
-                    "ColonyManagerRedux.Forestry.Ugly",
-                    "ColonyManagerRedux.Forestry.Ugly.Tip"
-                );
-                rowRect.y += ListEntryHeight;
-            }
-
-            // provides cover
-            _tmpThings.Clear();
-            _tmpThings.AddRange(
-                allPlants.Where(tree =>
-                    tree.Fillage == FillCategory.Full
-                    || (tree.Fillage == FillCategory.Partial && tree.fillPercent > 0)
-                )
-            );
-            DrawShortcutToggle(
-                _tmpThings,
-                allowedTrees,
-                (t, v) => SelectedForestryJob.SetTreeAllowed(t, v),
-                rowRect,
-                "ColonyManagerRedux.Forestry.ProvidesCover",
-                "ColonyManagerRedux.Forestry.ProvidesCover.Tip"
+                SetAllowed,
+                _clearAreaTreeShortcuts,
+                includeAllRow: false
             );
         }
 
-        return rowRect.yMax - start.y;
+        return height;
     }
 
     public override void PostClose() => Refresh();

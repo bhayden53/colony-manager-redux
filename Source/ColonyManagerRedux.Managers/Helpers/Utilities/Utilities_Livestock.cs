@@ -1,6 +1,6 @@
 ﻿// Utilities_Livestock.cs
 // Copyright Karel Kroeze, 2020-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 namespace ColonyManagerRedux.Managers;
 
@@ -17,20 +17,19 @@ internal enum AgeAndSex
 internal static class AgeAndSexExtensions
 {
     public static string GetLabel(this AgeAndSex ageAndSex, bool plural = false) =>
-        $"ColonyManagerRedux.AgeAndSex.Order".Translate(
-            GetAgeLabel(ageAndSex),
-            GetSexLabel(ageAndSex, plural)
-        );
+        LanguageData.AgeAndSex.Order(GetAgeLabel(ageAndSex), GetSexLabel(ageAndSex, plural));
 
     public static string GetAgeLabel(this AgeAndSex ageAndSex) =>
-        ageAndSex.IsAdult()
-            ? "ColonyManagerRedux.AgeAndSex.Adult".Translate()
-            : "ColonyManagerRedux.AgeAndSex.Juvenile".Translate();
+        ageAndSex.IsAdult() ? LanguageData.AgeAndSex.Adult : LanguageData.AgeAndSex.Juvenile;
 
     public static string GetSexLabel(this AgeAndSex ageAndSex, bool plural = false) =>
-        ageAndSex.IsMale()
-            ? $"ColonyManagerRedux.AgeAndSex.Male{(plural ? ".Plural" : "")}".Translate()
-            : $"ColonyManagerRedux.AgeAndSex.Female{(plural ? ".Plural" : "")}".Translate();
+        (ageAndSex.IsMale(), plural) switch
+        {
+            (true, false) => LanguageData.AgeAndSex.Male.Self,
+            (true, true) => LanguageData.AgeAndSex.Male.Plural,
+            (false, false) => LanguageData.AgeAndSex.Female.Self,
+            (false, true) => LanguageData.AgeAndSex.Female.Plural,
+        };
 
     public static bool IsAdult(this AgeAndSex ageAndSex) =>
         ageAndSex is AgeAndSex.AdultFemale or AgeAndSex.AdultMale;
@@ -56,8 +55,8 @@ internal enum MasterMode
 [HotSwappable]
 internal static class Utilities_Livestock
 {
-    public static AgeAndSex[] AgeSexArray = (AgeAndSex[])Enum.GetValues(typeof(AgeAndSex));
-    public static MasterMode[] MasterModeArray => (MasterMode[])Enum.GetValues(typeof(MasterMode));
+    public static AgeAndSex[] AgeSexArray = Enum.GetValues<AgeAndSex>();
+    public static MasterMode[] MasterModeArray => Enum.GetValues<MasterMode>();
 
     private static readonly Dictionary<PawnKindDef, CachedValue<bool>> MilkablePawnKindCache = [];
 
@@ -76,7 +75,24 @@ internal static class Utilities_Livestock
     public static bool IsGuest(this Pawn pawn) =>
         pawn?.Faction == Faction.OfPlayer && pawn.HasExtraHomeFaction();
 
-    public static IEnumerable<Pawn>? GetAll(this PawnKindDef pawnKind, Map map)
+    /// <summary>
+    /// Whether <paramref name="pawn"/> is a living animal on <paramref name="map"/> that the
+    /// player can see.
+    /// </summary>
+    public static bool IsVisibleAnimal(this Pawn pawn, Map map) =>
+        pawn.RaceProps.Animal
+        && !pawn.Dead
+        && !pawn.IsHiddenFromPlayer()
+        && !pawn.Position.Fogged(map);
+
+    /// <summary>
+    /// Whether <paramref name="pawn"/> belongs to the colony. Guests, which the colony only
+    /// looks after, count only if <paramref name="includeGuests"/>.
+    /// </summary>
+    public static bool IsTame(this Pawn pawn, bool includeGuests) =>
+        pawn.Faction == Faction.OfPlayer && (includeGuests || !pawn.IsGuest());
+
+    public static IEnumerable<Pawn> GetAll(this PawnKindDef pawnKind, Map map)
     {
         // check if we have a cached version
         var allCache = Manager.For(map).LivestockCaches().AllCache;
@@ -93,11 +109,7 @@ internal static class Utilities_Livestock
             return
             [
                 .. map.mapPawns.AllPawnsSpawned.Where(p =>
-                    p.RaceProps.Animal // is animal
-                    && !p.Dead // is alive
-                    && p.kindDef == pawnKind // is our managed pawnkind
-                    && !p.IsHiddenFromPlayer() // is not hidden from us
-                    && !p.Position.Fogged(map) // is somewhere we can see
+                    p.kindDef == pawnKind && p.IsVisibleAnimal(map)
                 ),
             ];
         }
@@ -106,7 +118,7 @@ internal static class Utilities_Livestock
         return getter();
     }
 
-    public static IEnumerable<Pawn>? GetAll(this PawnKindDef pawnKind, Map map, AgeAndSex ageSex)
+    public static IEnumerable<Pawn> GetAll(this PawnKindDef pawnKind, Map map, AgeAndSex ageSex)
     {
         var allSexedCache = Manager.For(map).LivestockCaches().AllSexedCache;
         var key = (pawnKind, map.uniqueID, ageSex);
@@ -163,7 +175,7 @@ internal static class Utilities_Livestock
         else
         {
             // severely limit cache to only apply for one cycle (one job)
-            followerCache.Add(pawn, new(cached, 2));
+            followerCache.Add(pawn, new(cached, updated: true, 2));
         }
 
         return cached;
@@ -174,36 +186,50 @@ internal static class Utilities_Livestock
 
     public static MasterMode GetMasterMode(this Pawn pawn)
     {
+        var primary = pawn.equipment.Primary;
+        return ComposeMasterMode(
+            pawn.workSettings.WorkIsActive(WorkTypeDefOf.Hunting),
+            pawn.workSettings.WorkIsActive(WorkTypeDefOf.Handling),
+            primary != null,
+            primary?.def.IsMeleeWeapon ?? false,
+            primary?.def.IsRangedWeapon ?? false,
+            pawn.WorkTagIsDisabled(WorkTags.Violent)
+        );
+    }
+
+    internal static MasterMode ComposeMasterMode(
+        bool hunting,
+        bool handling,
+        bool hasPrimary,
+        bool primaryIsMelee,
+        bool primaryIsRanged,
+        bool violentDisabled
+    )
+    {
         var mode = MasterMode.Manual;
 
-        if (pawn.workSettings.WorkIsActive(WorkTypeDefOf.Hunting))
+        if (hunting)
         {
             mode |= MasterMode.Hunters;
         }
 
-        if (pawn.workSettings.WorkIsActive(WorkTypeDefOf.Handling))
+        if (handling)
         {
             mode |= MasterMode.Trainers;
         }
 
-        if (pawn.equipment.Primary?.def.IsMeleeWeapon ?? true) // no weapon = melee
+        // no weapon = melee
+        if (!hasPrimary || primaryIsMelee)
         {
             mode |= MasterMode.Melee;
         }
 
-        if (pawn.equipment.Primary?.def.IsRangedWeapon ?? false)
+        if (primaryIsRanged)
         {
             mode |= MasterMode.Ranged;
         }
 
-        if (!pawn.WorkTagIsDisabled(WorkTags.Violent))
-        {
-            mode |= MasterMode.Violent;
-        }
-        else
-        {
-            mode |= MasterMode.NonViolent;
-        }
+        mode |= violentDisabled ? MasterMode.NonViolent : MasterMode.Violent;
 
         return mode;
     }
@@ -245,7 +271,7 @@ internal static class Utilities_Livestock
         else
         {
             // severely limit cache to only apply for one cycle (one job)
-            masterCache.Add(key, new(cached, 2));
+            masterCache.Add(key, new(cached, updated: true, 2));
         }
 
         cached.Shuffle();
@@ -264,17 +290,12 @@ internal static class Utilities_Livestock
         if (tameCache.TryGetValue(key, out var pawns))
         {
             _ = pawns.RemoveAll(p => p.DestroyedOrNull() || p.Dead);
-            return pawns!;
+            return pawns;
         }
 
         List<Pawn> getter()
         {
-            return
-            [
-                .. pawnKind
-                    .GetAll(map)
-                    .Where(p => p.Faction == Faction.OfPlayer && (includeGuests || !p.IsGuest())),
-            ];
+            return [.. pawnKind.GetAll(map).Where(p => p.IsTame(includeGuests))];
         }
 
         tameCache.Add(key, getter);
@@ -304,44 +325,34 @@ internal static class Utilities_Livestock
 
         List<Pawn> getter()
         {
-            return
-            [
-                .. pawnKind
-                    .GetAll(map, ageSex)
-                    .Where(p => p.Faction == Faction.OfPlayer && (includeGuests || !p.IsGuest())),
-            ];
+            return [.. pawnKind.GetAll(map, ageSex).Where(p => p.IsTame(includeGuests))];
         }
 
         tameSexedCache.Add(key, getter);
         return getter();
     }
 
-    public static IEnumerable<Pawn> GetTrainers(
-        this PawnKindDef pawnkind,
-        Map map,
-        MasterMode mode
-    ) =>
-        pawnkind
-            .GetMasterOptions(map, mode)
-            .Where(p =>
-                // skill high enough to handle (copied from StatWorker_MinimumHandlingSkill)
-                // NOTE: This does NOT apply postprocessing, so scenario and other offsets DO NOT apply.
-                // we can't actually use StatRequests because they're hardcoded for either Things or BuildableDefs.
-                p.skills.GetSkill(SkillDefOf.Animals).Level
-                >= Mathf.Clamp(
-                    GenMath.LerpDouble(0.3f, 1f, 0f, 9f,
+    public static IEnumerable<Pawn> GetTrainers(this PawnKindDef pawnkind, Map map, MasterMode mode)
+    {
 #if v1_5
-                        pawnkind.RaceProps.wildness
+        var wildness = pawnkind.RaceProps.wildness;
 #else
-                        pawnkind.race.statBases.GetStatValueFromList(StatDefOf.Wildness, 0f)
+        var wildness = pawnkind.race.statBases.GetStatValueFromList(StatDefOf.Wildness, 0f);
 #endif
-                    ),
-                    0f,
-                    20f
-                )
-            );
+        var minimumSkill = MinimumHandlingSkill(wildness);
 
-    public static IEnumerable<Pawn>? GetWild(this PawnKindDef pawnKind, Map map)
+        // skill high enough to handle (copied from StatWorker_MinimumHandlingSkill)
+        // NOTE: This does NOT apply postprocessing, so scenario and other offsets DO NOT apply.
+        // we can't actually use StatRequests because they're hardcoded for either Things or BuildableDefs.
+        return pawnkind
+            .GetMasterOptions(map, mode)
+            .Where(p => p.skills.GetSkill(SkillDefOf.Animals).Level >= minimumSkill);
+    }
+
+    internal static float MinimumHandlingSkill(float wildness) =>
+        Mathf.Clamp(GenMath.LerpDouble(0.3f, 1f, 0f, 9f, wildness), 0f, 20f);
+
+    public static IEnumerable<Pawn> GetWild(this PawnKindDef pawnKind, Map map)
     {
         var wildCache = Manager.For(map).LivestockCaches().WildCache;
 
@@ -407,7 +418,10 @@ internal static class Utilities_Livestock
         }
 
         ret = pawnKind.race.comps.OfType<CompProperties_Milkable>().Any(cp => cp.milkDef != null);
-        MilkablePawnKindCache.Add(pawnKind, new CachedValue<bool>(ret, int.MaxValue));
+        MilkablePawnKindCache.Add(
+            pawnKind,
+            new CachedValue<bool>(ret, updated: true, int.MaxValue)
+        );
         return ret;
     }
 
@@ -428,7 +442,7 @@ internal static class Utilities_Livestock
         }
 
         var ret = pawn.IsPawnMilkable();
-        milkablePawnCache.Add(pawn, new CachedValue<bool>(ret, 5000));
+        milkablePawnCache.Add(pawn, new CachedValue<bool>(ret, updated: true, 5000));
         return ret;
     }
 
@@ -477,7 +491,10 @@ internal static class Utilities_Livestock
         }
 
         ret = pawnKind.race.comps.OfType<CompProperties_Shearable>().Any(cp => cp.woolDef != null);
-        ShearablePawnKindCache.Add(pawnKind, new CachedValue<bool>(ret, int.MaxValue));
+        ShearablePawnKindCache.Add(
+            pawnKind,
+            new CachedValue<bool>(ret, updated: true, int.MaxValue)
+        );
         return ret;
     }
 
@@ -498,22 +515,24 @@ internal static class Utilities_Livestock
         }
 
         var ret = pawn.IsPawnShearable();
-        shearablePawnCache.Add(pawn, new CachedValue<bool>(ret, 5000));
+        shearablePawnCache.Add(pawn, new CachedValue<bool>(ret, updated: true, 5000));
         return ret;
     }
 
-    public static int TicksTillHarvestable(this CompHasGatherableBodyResource comp)
+    public static int TicksTillHarvestable(this CompHasGatherableBodyResource comp) =>
+        comp.parent is not Pawn pawn
+            ? throw new ArgumentException("harvestable should always be on a Pawn")
+            : TicksTillHarvestable(
+                comp.GatherResourcesIntervalDays,
+                comp.Fullness,
+                PawnUtility.BodyResourceGrowthSpeed(pawn)
+            );
+
+    internal static int TicksTillHarvestable(float intervalDays, float fullness, float growthSpeed)
     {
-        var growthRatePerTick = 1f / (comp.GatherResourcesIntervalDays * GenDate.TicksPerDay);
+        var growthRatePerTick = 1f / (intervalDays * GenDate.TicksPerDay) * growthSpeed;
 
-        if (comp.parent is not Pawn)
-        {
-            throw new ArgumentException("harvestable should always be on a Pawn");
-        }
-
-        growthRatePerTick *= PawnUtility.BodyResourceGrowthSpeed((Pawn)comp.parent);
-
-        return Mathf.CeilToInt((1 - comp.Fullness) / growthRatePerTick);
+        return Mathf.CeilToInt((1 - fullness) / growthRatePerTick);
     }
 
     public static bool VisiblyPregnant(this Pawn pawn) =>

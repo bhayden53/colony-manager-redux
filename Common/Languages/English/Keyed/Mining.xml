@@ -13,6 +13,9 @@
     <ColonyManagerRedux.Mining.ControlDeepDrills.Tip>With this setting enabled, the job will control the allow/forbidden state and the power state of deep drills depending on whether the threshold for the configured resources have been met or not.</ColonyManagerRedux.Mining.ControlDeepDrills.Tip>
     <ColonyManagerRedux.Mining.AllowedBuildings>Buildings</ColonyManagerRedux.Mining.AllowedBuildings>
     <ColonyManagerRedux.Mining.Chunks>Chunks</ColonyManagerRedux.Mining.Chunks>
+    <ColonyManagerRedux.Mining.CountChunkProducts>Count products from processing chunks</ColonyManagerRedux.Mining.CountChunkProducts>
+    <ColonyManagerRedux.Mining.CountChunkProducts.Tip>Should what chunks yield when smelted or stonecut count towards the threshold? With this setting disabled, chunks in storage, chunks designated for hauling and mining rocks that only yield chunks don't count towards the threshold, which is useful if you can't process chunks yet.</ColonyManagerRedux.Mining.CountChunkProducts.Tip>
+    <ColonyManagerRedux.Mining.HaulChunks.Disabled.Tip>Disabled because products from processing chunks are not counted.</ColonyManagerRedux.Mining.HaulChunks.Disabled.Tip>
     <ColonyManagerRedux.Mining.HaulMapChunks>Designate chunks on the map for hauling</ColonyManagerRedux.Mining.HaulMapChunks>
     <ColonyManagerRedux.Mining.HaulMapChunks.Tip>If there are any relevant chunks present on the map that are not already in storage, mark them for hauling to satisfy a configured threshold.</ColonyManagerRedux.Mining.HaulMapChunks.Tip>
     <ColonyManagerRedux.Mining.HaulMinedChunks>Designate mined chunks for hauling</ColonyManagerRedux.Mining.HaulMinedChunks>
@@ -35,6 +38,7 @@
     <!-- cur, chunks, designated, target -->
     <ColonyManagerRedux.Mining.TargetCount>Active if: {0} {3} (+{1}+{2} expected)</ColonyManagerRedux.Mining.TargetCount>
     <ColonyManagerRedux.Mining.TargetCount.Tip>{0} in storage\nJob is active if {3} in storage\n{1} expected from {4}\n{2} expected from current designations.</ColonyManagerRedux.Mining.TargetCount.Tip>
+    <!-- group: ColonyManagerRedux.Mining.TargetCount.Tip.{kind: ChunkProcessingKind} as Mining.TargetCount.Tip.Of -->
     <ColonyManagerRedux.Mining.TargetCount.Tip.Stonecutting>stonecutting</ColonyManagerRedux.Mining.TargetCount.Tip.Stonecutting>
     <ColonyManagerRedux.Mining.TargetCount.Tip.Smelting>smelting</ColonyManagerRedux.Mining.TargetCount.Tip.Smelting>
     <ColonyManagerRedux.Mining.TargetCount.Tip.Both>stonecutting and smelting</ColonyManagerRedux.Mining.TargetCount.Tip.Both>
@@ -43,6 +47,7 @@
     <ColonyManagerRedux.Mining.NewJob.Tip>Create a new resource gathering job</ColonyManagerRedux.Mining.NewJob.Tip>
     <!-- Tasks -->
     <ColonyManagerRedux.Mining.TaskPriorityOrder>Task priorities</ColonyManagerRedux.Mining.TaskPriorityOrder>
+    <!-- group: ColonyManagerRedux.Mining.TaskPriorityOrder.{task: ManagerJob_Mining.Task} as Mining.TaskPriorityOrder.Of -->
     <ColonyManagerRedux.Mining.TaskPriorityOrder.HaulChunks>Haul chunks</ColonyManagerRedux.Mining.TaskPriorityOrder.HaulChunks>
     <ColonyManagerRedux.Mining.TaskPriorityOrder.DeconstructBuildings>Deconstruct buildings</ColonyManagerRedux.Mining.TaskPriorityOrder.DeconstructBuildings>
     <ColonyManagerRedux.Mining.TaskPriorityOrder.Mine>Mine</ColonyManagerRedux.Mining.TaskPriorityOrder.Mine>
@@ -53,6 +58,13 @@
     <ColonyManagerRedux.Mining.Metal.Tip>Toggle all mineables that yield metal</ColonyManagerRedux.Mining.Metal.Tip>
     <ColonyManagerRedux.Mining.Precious>Precious</ColonyManagerRedux.Mining.Precious>
     <ColonyManagerRedux.Mining.Precious.Tip>Toggle all mineables that yield precious materials</ColonyManagerRedux.Mining.Precious.Tip>
+    <ColonyManagerRedux.Mining.Deep>Deep</ColonyManagerRedux.Mining.Deep>
+    <ColonyManagerRedux.Mining.Deep.Tip>Toggle all mineables that can also be found deep underground with a deep drill</ColonyManagerRedux.Mining.Deep.Tip>
+    <ColonyManagerRedux.Mining.ChunkYielding>Chunks</ColonyManagerRedux.Mining.ChunkYielding>
+    <ColonyManagerRedux.Mining.ChunkYielding.Tip>Toggle all mineables that yield chunks, which must be hauled and then smelted or stonecut</ColonyManagerRedux.Mining.ChunkYielding.Tip>
+    <ColonyManagerRedux.Mining.DirectYielding>Direct</ColonyManagerRedux.Mining.DirectYielding>
+    <ColonyManagerRedux.Mining.DirectYielding.Tip>Toggle all mineables that yield their resource directly, without chunks</ColonyManagerRedux.Mining.DirectYielding.Tip>
+    <ColonyManagerRedux.Mining.BuildingCategory.Tip>Toggle all buildings in the {0} category</ColonyManagerRedux.Mining.BuildingCategory.Tip>
     <!-- settings -->
     <ColonyManagerRedux.Mining.ManagerSettings.DefaultMining>Default mining</ColonyManagerRedux.Mining.ManagerSettings.DefaultMining>
     <ColonyManagerRedux.Mining.ManagerSettings.DefaultChunks>Default chunks</ColonyManagerRedux.Mining.ManagerSettings.DefaultChunks>
@@ -64,6 +76,7 @@
     <ColonyManagerRedux.Mining.Logs.Buildings>buildings</ColonyManagerRedux.Mining.Logs.Buildings>
     <ColonyManagerRedux.Mining.Logs.Rock>rock</ColonyManagerRedux.Mining.Logs.Rock>
     <ColonyManagerRedux.Mining.Logs.Rocks>rocks</ColonyManagerRedux.Mining.Logs.Rocks>
+    <ColonyManagerRedux.Mining.Logs.Targets>rocks and buildings</ColonyManagerRedux.Mining.Logs.Targets>
     <ColonyManagerRedux.Mining.Logs.AddRelevantGameDesignations>Found and added {0} mining designations, {1} deconstruction designations and {2} hauling designations that weren't already being tracked</ColonyManagerRedux.Mining.Logs.AddRelevantGameDesignations>
     <ColonyManagerRedux.Mining.Logs.SkippedAncientDangerBuildings>Skipped adding {0} deconstruction designations on buildings belonging to the ancient danger structure</ColonyManagerRedux.Mining.Logs.SkippedAncientDangerBuildings>
     <ColonyManagerRedux.Mining.Logs.SkipForbiddenDeepDrill>Skipping deep drill that produces {0} because it's marked as forbidden</ColonyManagerRedux.Mining.Logs.SkipForbiddenDeepDrill>

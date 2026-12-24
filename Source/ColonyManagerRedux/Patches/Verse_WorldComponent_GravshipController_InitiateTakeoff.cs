@@ -1,5 +1,5 @@
 // Verse_WorldComponent_GravshipController_InitiateTakeoff.cs
-// Copyright (c) 2025 Alexander Krivács Schrøder
+// Copyright (c) 2025–2026 Alexander Krivács Schrøder
 
 #if !v1_5
 namespace ColonyManagerRedux;
@@ -26,10 +26,17 @@ internal static class Verse_WorldComponent_GravshipController_InitiateTakeoff
             return;
         }
 
-        var map = engine.Map;
-        var manager = Manager.For(map);
+        compManagerDatabase.JobTransferData = SerializeJobs(Manager.For(engine.Map));
+    }
 
+    /// <summary>
+    /// Writes every transferable job of <paramref name="manager"/> into a self-contained XML
+    /// document and returns exactly the bytes written.
+    /// </summary>
+    internal static byte[] SerializeJobs(Manager manager)
+    {
         byte[] bytes;
+        var previousSameMapData = manager.ScribeSameMapData;
         using (var m = new MemoryStream())
         {
             try
@@ -81,16 +88,16 @@ internal static class Verse_WorldComponent_GravshipController_InitiateTakeoff
             finally
             {
                 Scribe.saver.FinalizeSaving();
-                manager.ScribeSameMapData = true;
+                manager.ScribeSameMapData = previousSameMapData;
             }
 
-            bytes = m.GetBuffer();
+            bytes = m.ToArray();
             ColonyManagerReduxMod.Instance.LogDevMessage(
                 "Serialized job data:\n\n" + System.Text.Encoding.UTF8.GetString(bytes)
             );
         }
 
-        compManagerDatabase.JobTransferData = bytes;
+        return bytes;
     }
 }
 #endif // !v1_5

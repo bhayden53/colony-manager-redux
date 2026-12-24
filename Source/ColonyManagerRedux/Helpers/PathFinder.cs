@@ -27,24 +27,11 @@ public static class PathFinderExtensions
         PathEndMode peMode = PathEndMode.Touch
     )
     {
-        if (pathFinder == null)
-        {
-            throw new ArgumentNullException(nameof(pathFinder));
-        }
+        ArgumentNullException.ThrowIfNull(pathFinder);
 #if v1_5
-        return pathFinder.FindPath(
-            source,
-            target,
-            TraverseParms.For(TraverseMode.PassDoors, Danger.Some),
-            PathEndMode.Touch
-        );
+        return pathFinder.FindPath(source, target, traverseParams, peMode);
 #else
-        return pathFinder.FindPathNow(
-            source,
-            target,
-            TraverseParms.For(TraverseMode.PassDoors, Danger.Some),
-            peMode: PathEndMode.Touch
-        );
+        return pathFinder.FindPathNow(source, target, traverseParams, peMode: peMode);
 #endif
     }
 }

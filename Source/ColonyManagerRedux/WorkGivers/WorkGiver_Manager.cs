@@ -1,5 +1,6 @@
 ﻿// WorkGiver_Manager.cs
 // Copyright Karel Kroeze, 2017-2020
+// Copyright (c) 2024–2025 Alexander Krivács Schrøder
 
 using Verse.AI;
 
@@ -19,69 +20,113 @@ internal sealed class WorkGiver_Manage : WorkGiver_Scanner
 
     public override bool HasJobOnThing(Pawn pawn, Thing t, bool forced)
     {
-#if DEBUG_WORKGIVER
-        Log.Message("Checking " + t.LabelCap + " for job.");
-        Log.Message("ManagerStation" + (t as Building_ManagerStation != null));
-        Log.Message("Comp" + (t.TryGetComp<CompManagerStation>() != null));
-        Log.Message("Incap" + (!pawn.Dead && !pawn.Downed && !pawn.IsBurning() && !t.IsBurning()));
-        Log.Message("CanReserve and reach" + pawn.CanReserveAndReach(t, PathEndMode, Danger.Some));
-        var powera = t.TryGetComp<CompPowerTrader>();
-        Log.Message("Power" + (powera == null || powera.PowerOn));
-        Log.Message("Job" + (Manager.For(pawn.Map).JobStack.NextJob != null));
-#endif
+        var reason = Evaluate(
+            t is Building_ManagerStation,
+            () => t.TryGetComp<CompManagerStation>() != null,
+            () =>
+                pawn
+                    .Map.listerBuildings.AllBuildingsColonistOfClass<Building_AIManager>()
+                    .Any(b => b.Powered),
+            () => AnyOtherManagerRunning(pawn.Map, pawn, null),
+            pawn.Dead || pawn.Downed || pawn.IsBurning() || t.IsBurning(),
+            () =>
+                pawn.CanReserveAndReach(
+                    t,
+                    PathEndMode,
+                    Danger.Some,
+                    ignoreOtherReservations: forced
+                ),
+            t.TryGetComp<CompPowerTrader>() is { } power ? power.PowerOn : null,
+            () => Manager.For(pawn.Map).JobTracker.JobList.Count,
+            () => Manager.For(pawn.Map).JobTracker.HasWork
+        );
 
-        if (t is not Building_ManagerStation)
+        ColonyManagerReduxMod.Instance.LogVerboseMessage(() =>
+            $"WorkGiver_Manage: {pawn.LabelShort} at {t.ThingID} -> {reason}"
+        );
+
+        var failKey = reason switch
         {
-            return false;
+            ManageBlockReason.AIManagerPowered => LanguageData.Keys.CannotManage.AIManager,
+            ManageBlockReason.AlreadyBeingManaged => LanguageData
+                .Keys
+                .CannotManage
+                .AlreadyBeingManaged,
+            ManageBlockReason.NoPower => LanguageData.Keys.CannotManage.NoPower,
+            ManageBlockReason.NoJobs => LanguageData.Keys.CannotManage.NoJobs,
+            ManageBlockReason.NoActiveJobs => LanguageData.Keys.CannotManage.NoActiveJobs,
+            ManageBlockReason.None
+            or ManageBlockReason.NotAStation
+            or ManageBlockReason.NoStationComp
+            or ManageBlockReason.PawnIncapable
+            or ManageBlockReason.CannotReserveOrReach => null,
+            _ => null,
+        };
+        if (failKey != null)
+        {
+            JobFailReason.Is(failKey.Translate());
         }
 
-        if (t.TryGetComp<CompManagerStation>() == null)
-        {
-            return false;
-        }
-
-        // Don't issue manager work when there's an active AI manager.
-        if (
-            Find
-                .CurrentMap.listerBuildings.AllBuildingsColonistOfClass<Building_AIManager>()
-                .Any(b => b.Powered)
-        )
-        {
-            JobFailReason.Is("ColonyManagerRedux.CannotManage.AIManager".Translate());
-            return false;
-        }
-
-        if (pawn.Dead || pawn.Downed || pawn.IsBurning() || t.IsBurning())
-        {
-            return false;
-        }
-
-        if (!pawn.CanReserveAndReach(t, PathEndMode, Danger.Some, ignoreOtherReservations: forced))
-        {
-            return false;
-        }
-
-        var power = t.TryGetComp<CompPowerTrader>();
-        if (power != null && !power.PowerOn)
-        {
-            JobFailReason.Is("ColonyManagerRedux.CannotManage.NoPower".Translate());
-            return false;
-        }
-
-        if (Manager.For(pawn.Map).JobTracker.JobList.Count == 0)
-        {
-            JobFailReason.Is("ColonyManagerRedux.CannotManage.NoJobs".Translate());
-            return false;
-        }
-
-        if (Manager.For(pawn.Map).JobTracker.NextJob == null)
-        {
-            JobFailReason.Is("ColonyManagerRedux.CannotManage.NoActiveJobs".Translate());
-            return false;
-        }
-
-        return true;
+        return reason == ManageBlockReason.None;
     }
+
+    /// <summary>Why a pawn cannot manage at a station; <see cref="None"/> means it can.</summary>
+    internal enum ManageBlockReason
+    {
+        None,
+        NotAStation,
+        NoStationComp,
+        AIManagerPowered,
+        AlreadyBeingManaged,
+        PawnIncapable,
+        CannotReserveOrReach,
+        NoPower,
+        NoJobs,
+        NoActiveJobs,
+    }
+
+    /// <summary>
+    /// The first reason, in check order, that blocks managing. The delegate checks are only
+    /// evaluated when every earlier check passed.
+    /// </summary>
+    internal static ManageBlockReason Evaluate(
+        bool isStation,
+        Func<bool> hasStationComp,
+        Func<bool> aiManagerPowered,
+        Func<bool> otherManagerRunning,
+        bool pawnOrStationIncapable,
+        Func<bool> canReserveAndReach,
+        bool? powerOn,
+        Func<int> jobCount,
+        Func<bool> hasNextJob
+    ) =>
+        !isStation ? ManageBlockReason.NotAStation
+        : !hasStationComp() ? ManageBlockReason.NoStationComp
+        : aiManagerPowered() ? ManageBlockReason.AIManagerPowered
+        : otherManagerRunning() ? ManageBlockReason.AlreadyBeingManaged
+        : pawnOrStationIncapable ? ManageBlockReason.PawnIncapable
+        : !canReserveAndReach() ? ManageBlockReason.CannotReserveOrReach
+        : powerOn == false ? ManageBlockReason.NoPower
+        : jobCount() == 0 ? ManageBlockReason.NoJobs
+        : !hasNextJob() ? ManageBlockReason.NoActiveJobs
+        : ManageBlockReason.None;
+
+    /// <summary>
+    /// Whether a pawn other than <paramref name="exceptPawn"/> is doing the managing job on
+    /// <paramref name="map"/>, or an AI manager other than <paramref name="exceptAIManager"/> has
+    /// a run in progress there. Only one of them may run a map's manager jobs at a time. A paused
+    /// run doesn't count, since anyone may continue it.
+    /// </summary>
+    internal static bool AnyOtherManagerRunning(
+        Map map,
+        Pawn? exceptPawn,
+        Building_AIManager? exceptAIManager
+    ) =>
+        map.mapPawns.AllPawnsSpawned.Any(p =>
+            p != exceptPawn && p.CurJobDef == ManagerJobDefOf.ManagingAtManagingStation
+        )
+        || map.listerBuildings.AllBuildingsColonistOfClass<Building_AIManager>()
+            .Any(b => b != exceptAIManager && b.IsRunningWork);
 
     public override Job JobOnThing(Pawn pawn, Thing t, bool forced) =>
         new(ManagerJobDefOf.ManagingAtManagingStation, t);

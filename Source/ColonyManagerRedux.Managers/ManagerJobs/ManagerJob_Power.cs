@@ -1,6 +1,6 @@
-// ManagerJob_Mining.cs
+// ManagerJob_Power.cs
 // Copyright Karel Kroeze, 2020-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 using ilyvion.Laboratory.Extensions;
 
@@ -12,8 +12,7 @@ internal sealed class ManagerJob_Power
     : ManagerJob<ManagerSettings_Power, ManagerJob_Power.PowerWorkData>
 {
     // What GatherJobDataCoroutine decided about this run. RefreshLists is the only outcome that
-    // leads to any work being reported as done; the other two mirror the old TryDoJobCoroutine's
-    // early yield breaks (no powered station online / historical data recording disabled).
+    // leads to any work being reported as done.
     internal enum PowerJobOutcome
     {
         NoPoweredStationOnline,
@@ -38,13 +37,17 @@ internal sealed class ManagerJob_Power
 #pragma warning disable IDE0028 // Simplify collection initialization
         private readonly ConditionalWeakTable<
             ManagerJob_Power,
-            CachedValue<(int current, int)[]>
+            CachedValue<(int current, int target)[]>
         > cachedTrades = new();
 #pragma warning restore IDE0028 // Simplify collection initialization
 
-        private CachedValue<(int current, int)[]> GetCachedTradeForJob(
+        private CachedValue<(int current, int target)[]> GetCachedTradeForJob(
             ManagerJob_Power managerJob
-        ) => cachedTrades.GetValue(managerJob, _ => new([]));
+        ) =>
+            cachedTrades.GetValue(
+                managerJob,
+                job => new CachedValue<(int current, int target)[]>(job.GetCurrentTrade)
+            );
 
         public override Coroutine GetCountForHistoryChapterCoroutine(
             ManagerJob_Power managerJob,
@@ -94,9 +97,8 @@ internal sealed class ManagerJob_Power
         {
             max.Value =
                 chapterDef == ManagerJobHistoryChapterDefOf.CM_HistoryBatteries
-                    ? (int)SumNested(
-                        managerJob._batteries,
-                        battery => battery.Props.storedEnergyMax
+                    ? Utilities.SaturatingToInt(
+                        SumNested(managerJob._batteries, battery => battery.Props.storedEnergyMax)
                     )
                     : 0;
             yield break;
@@ -110,23 +112,20 @@ internal sealed class ManagerJob_Power
                     (Func<ManagerJob_Power, int, Coroutine>)HistoryUpdateCoroutine
                 );
 
-            yield return managerJob.RefreshBuildingLists().ResumeWhenOtherCoroutineIsCompleted();
+            yield return managerJob.RefreshBuildingLists().ResumeWhenOtherCoroutineSucceeds();
             yield return new ResumeAfterTicks(ticksBetweenOperations);
-            yield return managerJob.RefreshCompLists().ResumeWhenOtherCoroutineIsCompleted();
+            yield return managerJob.RefreshCompLists().ResumeWhenOtherCoroutineSucceeds();
             yield return new ResumeAfterTicks(ticksBetweenOperations);
 
-            var cachedTrade = GetCachedTradeForJob(managerJob);
-            if (!cachedTrade.TryGetValue(out var trade))
-            {
-                trade = managerJob.GetCurrentTrade();
-                _ = cachedTrade.Update(trade);
-            }
+            var trade = GetCachedTradeForJob(managerJob).Value;
             managerJob.tradingHistory.UpdateThingCountAndMax(
-                [.. managerJob._traders.Select(list => list.Count)],
-                [.. managerJob._traders.Select(list => 0)]
+                TraderDefs.Select((def, i) => (def, managerJob._traders[i].Count, 0))
             );
 
-            managerJob.tradingHistory.Update(tick, trade);
+            managerJob.tradingHistory.Update(
+                tick,
+                [.. TraderDefs.Select((def, i) => (def, trade[i].current, trade[i].target))]
+            );
         }
     }
 
@@ -134,27 +133,24 @@ internal sealed class ManagerJob_Power
 
     public static List<ThingDef> TraderDefs => field ??= [.. GetTraderDefs()];
 
+    // Each refresh fills the matching scratch list and swaps it in once complete, so a save or
+    // the UI never reads a list that a suspended refresh has only partly filled.
     private List<Building> _batteryBuildings = [];
     private List<Building> _traderBuildings = [];
-    private readonly List<List<CompPowerBattery>> _batteries = [];
-    private readonly List<List<CompPowerTrader>> _traders = [];
+    private List<List<CompPowerBattery>> _batteries = [];
+    private List<List<CompPowerTrader>> _traders = [];
+    private List<Building> _refreshBatteryBuildings = [];
+    private List<Building> _refreshTraderBuildings = [];
+    private List<List<CompPowerBattery>> _refreshBatteries = [];
+    private List<List<CompPowerTrader>> _refreshTraders = [];
 
-    private readonly CachedValue<int[]> cachedTradeCounts = new([]);
-    private int[] CachedTradeCounts
+    private readonly CachedValue<int[]> cachedTradeCounts;
+    private int[] CachedTradeCounts => cachedTradeCounts.Value;
+
+    private int[] ComputeTradeCounts()
     {
-        get
-        {
-            if (!cachedTradeCounts.TryGetValue(out var trade))
-            {
-                var (producerCount, consumerCount) = CountByOutputSign(
-                    _traders,
-                    i => i.PowerOutput
-                );
-                trade = [producerCount, consumerCount];
-                _ = cachedTradeCounts.Update(trade);
-            }
-            return trade;
-        }
+        var (producerCount, consumerCount) = CountByOutputSign(_traders, i => i.PowerOutput);
+        return [producerCount, consumerCount];
     }
 
     /// <summary>
@@ -186,24 +182,13 @@ internal sealed class ManagerJob_Power
     internal int ProducerCount => CachedTradeCounts[0];
     internal int ConsumerCount => CachedTradeCounts[1];
 
-    private readonly CachedValue<int> cachedBatteryCount = new(0);
-    private int CachedBatteryCount
-    {
-        get
-        {
-            if (!cachedBatteryCount.TryGetValue(out var batteryCount))
-            {
-                batteryCount = _batteries?.SelectMany(b => b).Count() ?? 0;
-                _ = cachedBatteryCount.Update(batteryCount);
-            }
-            return batteryCount;
-        }
-    }
+    private readonly CachedValue<int> cachedBatteryCount;
+    private int CachedBatteryCount => cachedBatteryCount.Value;
     internal int BatteryCount => CachedBatteryCount;
 
     internal History tradingHistory;
 
-    private readonly CachedValue<bool> _cachedAnyPoweredStationOnline = new(false);
+    private readonly CachedValue<bool> _cachedAnyPoweredStationOnline = new(false, updated: false);
     public bool AnyPoweredStationOnline
     {
         get
@@ -229,9 +214,25 @@ internal sealed class ManagerJob_Power
 
     public override bool IsTransferable => Manager.ScribeSameGameData;
 
+    private bool _autoCreated;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether this job was created automatically by
+    /// <see cref="ManagerTab_Power.AddAutoCreatedJob"/>.
+    /// </summary>
+    internal bool AutoCreated
+    {
+        get => _autoCreated;
+        set => _autoCreated = value;
+    }
+
+    public override bool IsUnusedAutoCreatedJob => _autoCreated && !HasBeenUpdated;
+
     public ManagerJob_Power(Manager manager)
         : base(manager)
     {
+        cachedTradeCounts = new(ComputeTradeCounts);
+        cachedBatteryCount = new(() => _batteries.SelectMany(b => b).Count());
         tradingHistory =
             Scribe.mode == LoadSaveMode.Inactive
                 ? new History(
@@ -252,20 +253,20 @@ internal sealed class ManagerJob_Power
     }
 
     public override string IsCompletedTooltip =>
-        "ColonyManagerRedux.Energy.RecordHistoricalDataDisabled".Translate().CapitalizeFirst();
+        LanguageData.Energy.RecordHistoricalDataDisabled.CapitalizeFirst();
 
     public override IEnumerable<string> Targets => [];
 
     public override WorkTypeDef? WorkTypeDef => ManagerWorkTypeDefOf.Managing;
 
-    public override void CleanUp(ManagerLog? jobLog) =>
-        // The power job is never removed/cleaned up
-        throw new NotImplementedException();
+    public override void CleanUp(ManagerLog? jobLog)
+    {
+        // The power job is a map-wide singleton with nothing to clean up.
+    }
 
     /// <summary>
     /// Decides what a run of the job should do based on whether any powered manager station is
-    /// online and whether historical data recording is enabled, mirroring the early yield-break
-    /// branches the old single-phase <c>TryDoJobCoroutine</c> used to have.
+    /// online and whether historical data recording is enabled.
     /// </summary>
     internal static PowerJobOutcome DeterminePowerJobOutcome(
         bool anyPoweredStationOnline,
@@ -310,9 +311,9 @@ internal sealed class ManagerJob_Power
         // Refreshing these lists only updates the job's own bookkeeping fields (_traderBuildings,
         // _batteryBuildings, _traders, _batteries) from a read-only query of the map's buildings;
         // it doesn't change anything in the game itself, so it's safe to do while gathering.
-        yield return RefreshBuildingLists(jobLog).ResumeWhenOtherCoroutineIsCompleted();
+        yield return RefreshBuildingLists(jobLog).ResumeWhenOtherCoroutineSucceeds();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
-        yield return RefreshCompLists(jobLog).ResumeWhenOtherCoroutineIsCompleted();
+        yield return RefreshCompLists(jobLog).ResumeWhenOtherCoroutineSucceeds();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
         data.Value = new PowerWorkData();
@@ -365,12 +366,14 @@ internal sealed class ManagerJob_Power
         var buildingsBefore = _traderBuildings.Count;
         var batteriesBefore = _batteryBuildings.Count;
 
-        _traderBuildings.Clear();
-        _batteryBuildings.Clear();
+        _refreshTraderBuildings.Clear();
+        _refreshBatteryBuildings.Clear();
 
         foreach (var (def, i) in TraderDefs.Select((d, i) => (d, i)))
         {
-            _traderBuildings.AddRange(Manager.map.listerBuildings.AllBuildingsColonistOfDef(def));
+            _refreshTraderBuildings.AddRange(
+                Manager.map.listerBuildings.AllBuildingsColonistOfDef(def)
+            );
             if (i > 0 && i % operationsPerTick == 0)
             {
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
@@ -379,12 +382,22 @@ internal sealed class ManagerJob_Power
 
         foreach (var (def, i) in BatteryDefs.Select((d, i) => (d, i)))
         {
-            _batteryBuildings.AddRange(Manager.map.listerBuildings.AllBuildingsColonistOfDef(def));
+            _refreshBatteryBuildings.AddRange(
+                Manager.map.listerBuildings.AllBuildingsColonistOfDef(def)
+            );
             if (i > 0 && i % operationsPerTick == 0)
             {
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
             }
         }
+
+        (_traderBuildings, _refreshTraderBuildings) = (_refreshTraderBuildings, _traderBuildings);
+        (_batteryBuildings, _refreshBatteryBuildings) = (
+            _refreshBatteryBuildings,
+            _batteryBuildings
+        );
+        _refreshTraderBuildings.Clear();
+        _refreshBatteryBuildings.Clear();
 
         var buildingsAfter = _traderBuildings.Count;
         var batteriesAfter = _batteryBuildings.Count;
@@ -392,7 +405,7 @@ internal sealed class ManagerJob_Power
         if (buildingsBefore != buildingsAfter || batteriesBefore != batteriesAfter)
         {
             jobLog?.AddDetail(
-                "ColonyManagerRedux.Energy.Logs.InventoriedBuildings".Translate(
+                LanguageData.Energy.Logs.InventoriedBuildings(
                     buildingsBefore,
                     batteriesBefore,
                     buildingsAfter,
@@ -429,11 +442,11 @@ internal sealed class ManagerJob_Power
         using var _3 = new DoOnDispose(_refreshCompListBatteryBuildings.Clear);
         using var _4 = new DoOnDispose(_refreshCompListTraderBuildings.Clear);
 
-        foreach (var traders in _traders)
+        foreach (var traders in _refreshTraders)
         {
             traders.Clear();
         }
-        foreach (var batteries in _batteries)
+        foreach (var batteries in _refreshBatteries)
         {
             batteries.Clear();
         }
@@ -441,32 +454,27 @@ internal sealed class ManagerJob_Power
         // get list of power trader comps per def for consumers and producers.
         var compCounter = -1;
 
-        TrimListTo(_traders, TraderDefs.Count);
+        TrimListTo(_refreshTraders, TraderDefs.Count);
 
         _refreshCompListTraderBuildings.Clear();
         _refreshCompListTraderBuildings.AddRange(_traderBuildings);
 
+        var traderBuildingsByDef = _refreshCompListTraderBuildings.ToLookup(b => b.def);
         _refreshCompListTraders.Clear();
         _refreshCompListTraders.AddRange(
             TraderDefs.Select(
-                (def, i) =>
-                    (
-                        _refreshCompListTraderBuildings
-                            .Where(b => b.def == def)
-                            .Select(b => b.GetComp<CompPowerTrader>()),
-                        i
-                    )
+                (def, i) => (traderBuildingsByDef[def].Select(b => b.GetComp<CompPowerTrader>()), i)
             )
         );
         foreach (var (traders, i) in _refreshCompListTraders)
         {
-            if (i == _traders.Count)
+            if (i == _refreshTraders.Count)
             {
-                _traders.Add([]);
+                _refreshTraders.Add([]);
             }
             foreach (var comp in traders)
             {
-                _traders[i].Add(comp);
+                _refreshTraders[i].Add(comp);
                 if (++compCounter > 0 && compCounter % operationsPerTick == 0)
                 {
                     yield return new ResumeAfterTicks(ticksBetweenOperations);
@@ -474,35 +482,42 @@ internal sealed class ManagerJob_Power
             }
         }
 
-        TrimListTo(_batteries, BatteryDefs.Count);
+        TrimListTo(_refreshBatteries, BatteryDefs.Count);
 
         _refreshCompListBatteryBuildings.Clear();
         _refreshCompListBatteryBuildings.AddRange(_batteryBuildings);
 
+        var batteryBuildingsByDef = _refreshCompListBatteryBuildings.ToLookup(b => b.def);
         foreach (
             var (batteries, i) in BatteryDefs.Select(
                 (def, i) =>
-                    (
-                        _refreshCompListBatteryBuildings
-                            .Where(b => b.def == def)
-                            .Select(b => b.GetComp<CompPowerBattery>()),
-                        i
-                    )
+                    (batteryBuildingsByDef[def].Select(b => b.GetComp<CompPowerBattery>()), i)
             )
         )
         {
-            if (i == _batteries.Count)
+            if (i == _refreshBatteries.Count)
             {
-                _batteries.Add([]);
+                _refreshBatteries.Add([]);
             }
             foreach (var comp in batteries)
             {
-                _batteries[i].Add(comp);
+                _refreshBatteries[i].Add(comp);
                 if (++compCounter > 0 && compCounter % operationsPerTick == 0)
                 {
                     yield return new ResumeAfterTicks(ticksBetweenOperations);
                 }
             }
+        }
+
+        (_traders, _refreshTraders) = (_refreshTraders, _traders);
+        (_batteries, _refreshBatteries) = (_refreshBatteries, _batteries);
+        foreach (var traders in _refreshTraders)
+        {
+            traders.Clear();
+        }
+        foreach (var batteries in _refreshBatteries)
+        {
+            batteries.Clear();
         }
 
         if (jobLog != null)
@@ -514,7 +529,7 @@ internal sealed class ManagerJob_Power
                 .Where(cl => cl.Count > 0)
                 .Select(cl => $" - {cl[0].parent.def.LabelCap}: {cl.Count}");
             jobLog?.AddDetail(
-                "ColonyManagerRedux.Energy.Logs.InventoriedBuildingPerType".Translate(
+                LanguageData.Energy.Logs.InventoriedBuildingPerType(
                     string.Join("\n", tradersPerType),
                     string.Join("\n", batteriesPerType)
                 )
@@ -526,16 +541,21 @@ internal sealed class ManagerJob_Power
         [
             .. _batteries.Select(list =>
                 (
-                    (int)list.Sum(battery => battery.StoredEnergy),
-                    (int)list.Sum(battery => battery.Props.storedEnergyMax)
+                    Utilities.SaturatingToInt(list.Sum(battery => battery.StoredEnergy)),
+                    Utilities.SaturatingToInt(list.Sum(battery => battery.Props.storedEnergyMax))
                 )
             ),
         ];
 
-    private (int current, int)[] GetCurrentTrade() =>
+    private (int current, int target)[] GetCurrentTrade() =>
         [
             .. _traders.Select(list =>
-                ((int)list.Sum(trader => trader.PowerOn ? trader.PowerOutput : 0f), 0)
+                (
+                    Utilities.SaturatingToInt(
+                        list.Sum(trader => trader.PowerOn ? trader.PowerOutput : 0f)
+                    ),
+                    0
+                )
             ),
         ];
 
@@ -548,15 +568,29 @@ internal sealed class ManagerJob_Power
             Scribe_Collections.Look(ref _traderBuildings, "traders", LookMode.Reference);
             Scribe_Collections.Look(ref _batteryBuildings, "batteries", LookMode.Reference);
         }
-        Scribe_Deep.Look(ref tradingHistory, "tradingHistory");
+        if (Manager.ScribeSameGameData)
+        {
+            Scribe_Values.Look(ref _autoCreated, "autoCreated");
+            Scribe_Deep.Look(ref tradingHistory, "tradingHistory");
+        }
 
         if (Scribe.mode == LoadSaveMode.PostLoadInit)
         {
             tradingHistory.UpdateThingDefs(TraderDefs);
             _traderBuildings.RemoveWhere(b => b == null);
             _batteryBuildings.RemoveWhere(b => b == null);
-            RefreshCompLists().RunImmediatelyToCompletion();
+            RefreshListsOrLogError(RefreshCompLists(), "comp lists", "loading");
         }
+    }
+
+    // The map's buildings are only spawned after PostLoadInit, so this is the first point where
+    // the lists can be rebuilt from the map instead of trusting the saved ones.
+    protected override void FinalizeInit()
+    {
+        base.FinalizeInit();
+
+        RefreshListsOrLogError(RefreshBuildingLists(), "building lists", "loading");
+        RefreshListsOrLogError(RefreshCompLists(), "comp lists", "loading");
     }
 
     public override void PostImport()
@@ -592,9 +626,17 @@ internal sealed class ManagerJob_Power
         }
 
         _cachedAnyPoweredStationOnline.Invalidate();
-        RefreshBuildingLists().RunImmediatelyToCompletion();
-        RefreshCompLists().RunImmediatelyToCompletion();
+        RefreshListsOrLogError(RefreshBuildingLists(), "building lists", "importing");
+        RefreshListsOrLogError(RefreshCompLists(), "comp lists", "importing");
     }
+
+    // A failed refresh leaves the lists partly refreshed until the next refresh of a job run or
+    // history update; throwing here would break loading or importing.
+    internal void RefreshListsOrLogError(Coroutine refresh, string lists, string after) =>
+        _ = refresh.RunImmediatelyToCompletionOrLogError(
+            $"Refreshing the {lists} of power job {GetUniqueLoadID()} on map {Manager.map} "
+                + $"after {after} it"
+        );
 
     /// <summary>
     /// Picks which of <paramref name="current"/> or <paramref name="others"/> should survive a

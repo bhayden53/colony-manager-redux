@@ -1,5 +1,5 @@
 // RimWorld_MainTabWindowUtility_NotifyAllPawnTables_PawnsChanged.cs
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 namespace ColonyManagerRedux;
 
@@ -9,13 +9,18 @@ namespace ColonyManagerRedux;
 )]
 internal static class RimWorld_MainTabWindowUtility_NotifyAllPawnTables_PawnsChanged
 {
-    private static void Postfix()
+    internal static void Postfix()
     {
         if (Find.CurrentMap == null)
         {
             return;
         }
-        foreach (var tab in Manager.For(Find.CurrentMap).Tabs)
+        NotifyTabs(Manager.For(Find.CurrentMap).Tabs);
+    }
+
+    internal static void NotifyTabs(IEnumerable<ManagerTab> tabs)
+    {
+        foreach (var tab in tabs)
         {
             try
             {

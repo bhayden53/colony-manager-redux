@@ -1,6 +1,6 @@
 ﻿// Settings.cs
 // Copyright Karel Kroeze, 2020-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 using System.Diagnostics.CodeAnalysis;
 using System.Xml;
@@ -20,20 +20,11 @@ namespace ColonyManagerRedux;
 public class Settings : ModSettings
 {
     private readonly SharedManagerSettings _sharedManagerSettings;
+    private readonly JobDefaultsTab _jobDefaultsTab;
     private readonly PerformanceSettings _performanceSettings;
     private List<ManagerSettings> _managerSettings = [];
+    private List<ManagerDefaultSettings> _managerDefaultSettings = [];
     private Tab _currentManagerSettings;
-
-    private bool _doVerboseLogging;
-
-    /// <summary>
-    /// Gets whether verbose logging is enabled.
-    /// </summary>
-    public bool DoVerboseLogging
-    {
-        get => _doVerboseLogging;
-        internal set => _doVerboseLogging = value;
-    }
 
     private int _defaultUpdateIntervalTicks = GenDate.TicksPerDay;
 
@@ -66,6 +57,17 @@ public class Settings : ModSettings
     {
         get => _defaultCountAllOnMap;
         internal set => _defaultCountAllOnMap = value;
+    }
+
+    private bool _defaultCountInstalledBuildings;
+
+    /// <summary>
+    /// Gets whether to count installed buildings, not just packed ones, by default.
+    /// </summary>
+    public bool DefaultCountInstalledBuildings
+    {
+        get => _defaultCountInstalledBuildings;
+        internal set => _defaultCountInstalledBuildings = value;
     }
 
     private bool _defaultShouldCheckReachable = true;
@@ -211,6 +213,30 @@ public class Settings : ModSettings
         int currentCount
     ) => maxDesignationsPerJob != 0 && maxDesignationsPerJob < currentCount;
 
+    private const int DefaultJobTimeLimitHours = 12;
+    private const int MaxJobTimeLimitHours = 72;
+
+    private int _jobTimeLimitHours = DefaultJobTimeLimitHours;
+
+    /// <summary>
+    /// Gets the number of in-game hours managers may work on one job before they stop. 0 means no
+    /// limit.
+    /// </summary>
+    public int JobTimeLimitHours
+    {
+        get => _jobTimeLimitHours;
+        internal set => _jobTimeLimitHours = value;
+    }
+
+    /// <summary>Gets <see cref="JobTimeLimitHours"/> in ticks.</summary>
+    public int JobTimeLimitTicks => JobTimeLimitHours * GenDate.TicksPerHour;
+
+    /// <summary>
+    /// Whether a job that has been worked on for <paramref name="ticks"/> is over the time limit.
+    /// </summary>
+    internal bool IsOverJobTimeLimit(int ticks) =>
+        JobTimeLimitTicks > 0 && ticks > JobTimeLimitTicks;
+
     private List<int> _customUpdateIntervalTickList = [];
 
     /// <summary>
@@ -299,6 +325,32 @@ public class Settings : ModSettings
         internal set => _showNoTableNeededAlert = value;
     }
 
+    private bool _showJobsErroredAlert = true;
+
+    /// <summary>
+    /// Gets whether to show the 'Jobs Errored' alert.
+    /// </summary>
+    public bool ShowJobsErroredAlert
+    {
+        get => _showJobsErroredAlert;
+        internal set => _showJobsErroredAlert = value;
+    }
+
+#if !v1_5
+    private GravshipJobConflictResolution _gravshipJobConflictResolution =
+        GravshipJobConflictResolution.AlwaysAsk;
+
+    /// <summary>
+    /// Gets how to resolve manager jobs conflicting between a landing gravship and the map it's
+    /// landing on.
+    /// </summary>
+    public GravshipJobConflictResolution GravshipJobConflictResolution
+    {
+        get => _gravshipJobConflictResolution;
+        internal set => _gravshipJobConflictResolution = value;
+    }
+#endif // !v1_5
+
     private HashSet<ManagerDef> _disabledManagers = [];
 
     /// <summary>
@@ -379,6 +431,16 @@ public class Settings : ModSettings
 
                 coroutineMethod.Type = type;
                 coroutineMethod.Method = method;
+                if (!coroutineMethod.HasAnySetting)
+                {
+                    ColonyManagerReduxMod.Instance.LogError(
+                        $"Coroutine settings method {coroutineMethod.FullName} has both "
+                            + $"{nameof(CoroutineSettingsMethodAttribute.HasOperationsPerTickSetting)} and "
+                            + $"{nameof(CoroutineSettingsMethodAttribute.HasTicksBetweenOperationsSetting)} "
+                            + "set to false; skipping it."
+                    );
+                    continue;
+                }
                 _coroutineMethods.Add(coroutineMethod);
                 ColonyManagerReduxMod.Instance.LogDebug(
                     $"- {method.Name} ({coroutineMethod.FullName})"
@@ -400,7 +462,7 @@ public class Settings : ModSettings
             return fullName;
         }
 
-        fullName = $"{method.DeclaringType.FullName}.{method.Name}";
+        fullName = $"{method.DeclaringType?.FullName}.{method.Name}";
         _fullNameCache[method] = fullName;
         return fullName;
     }
@@ -412,10 +474,7 @@ public class Settings : ModSettings
     /// <returns>The number of operations per tick.</returns>
     public int GetOperationsPerTickForCoroutine(Delegate coroutine)
     {
-        if (coroutine == null)
-        {
-            throw new ArgumentNullException(nameof(coroutine));
-        }
+        ArgumentNullException.ThrowIfNull(coroutine);
 
         var fullName = GetFullName(coroutine);
         var hasOverride = _coroutineOperationsPerTick.TryGetValue(
@@ -454,10 +513,7 @@ public class Settings : ModSettings
     /// <returns>The number of ticks between operations.</returns>
     public int GetTicksBetweenOperationsForCoroutine(Delegate coroutine)
     {
-        if (coroutine == null)
-        {
-            throw new ArgumentNullException(nameof(coroutine));
-        }
+        ArgumentNullException.ThrowIfNull(coroutine);
 
         var fullName = GetFullName(coroutine);
         var hasOverride = _coroutineTicksBetweenOperations.TryGetValue(
@@ -482,6 +538,7 @@ public class Settings : ModSettings
             field ??=
             [
                 .. Gen.YieldSingle<Tab>(_sharedManagerSettings)
+                    .Concat(Gen.YieldSingle<Tab>(_jobDefaultsTab))
                     .Concat(Gen.YieldSingle<Tab>(_performanceSettings))
                     .Concat(_managerSettings.Where(m => m.Show))
                     .Select(m => new TabRecord(m, () => ref _currentManagerSettings)),
@@ -493,7 +550,7 @@ public class Settings : ModSettings
 
     private sealed class SharedManagerSettings(Settings settings) : Tab
     {
-        public override string Title => "ColonyManagerRedux.SharedSettingsTabLabel".Translate();
+        public override string Title => LanguageData.SharedSettingsTabLabel;
 
         public override void DoTabContents(Rect inRect)
         {
@@ -508,47 +565,157 @@ public class Settings : ModSettings
                 ref position,
                 width,
                 settings.DrawGeneralSettings,
-                "ColonyManagerRedux.GeneralSettingsTabLabel".Translate()
+                LanguageData.GeneralSettingsTabLabel
             );
             Widgets_Section.Section(
                 ref position,
                 width,
                 settings.DrawThreshold,
-                "ColonyManagerRedux.ManagerSettings.DefaultThresholdSettings".Translate()
+                LanguageData.ManagerSettings.DefaultThresholdSettings
             );
             Widgets_Section.Section(
                 ref position,
                 width,
                 settings.DrawCustomUpdateIntervals,
-                "ColonyManagerRedux.ManagerSettings.CustomUpdateIntervals".Translate()
+                LanguageData.ManagerSettings.CustomUpdateIntervals
             );
             Widgets_Section.Section(
                 ref position,
                 width,
                 settings.DrawAlertSettings,
-                "ColonyManagerRedux.ManagerSettings.AlertSettings".Translate()
+                LanguageData.ManagerSettings.AlertSettings.Self
             );
             Widgets_Section.Section(
                 ref position,
                 width,
                 settings.DrawDisableManagers,
-                "ColonyManagerRedux.ManagerSettings.DisableManagers".Translate()
+                LanguageData.ManagerSettings.DisableManagers.Self
             );
             Widgets_Section.Section(
                 ref position,
                 width,
                 settings.DrawTemplateSettings,
-                "ColonyManagerRedux.ManagerSettings.TemplateSettings".Translate()
+                LanguageData.ManagerSettings.TemplateSettings
             );
+#if !v1_5
+            Widgets_Section.Section(
+                ref position,
+                width,
+                settings.DrawGravshipSettings,
+                LanguageData.ManagerSettings.GravshipSettings
+            );
+#endif // !v1_5
+            Widgets_Section.Section(
+                ref position,
+                width,
+                DrawIntegrations,
+                LanguageData.ManagerSettings.Integrations.Self
+            );
+            if (Current.ProgramState == ProgramState.Playing)
+            {
+                Widgets_Section.Section(
+                    ref position,
+                    width,
+                    DrawWorkPriorityRepair,
+                    LanguageData.ManagerSettings.WorkPriorityRepair.Self
+                );
+            }
 
             Widgets_Section.EndSectionColumn("Shared.Settings", position);
         }
     }
 
+    private sealed class JobDefaultsTab(Settings settings) : Tab
+    {
+        public override string Title => LanguageData.JobDefaultsTabLabel;
+
+        internal ManagerDef? Selected { get; private set; }
+
+        private readonly ScrollViewStatus _jobDefListScrollViewStatus = new();
+
+        private static List<ManagerDef> DefsWithDefaultSettings =>
+            [
+                .. DefDatabase<ManagerDef>
+                    .AllDefs.Where(d =>
+                        d.managerDefaultSettingsClass != null
+                        && !ColonyManagerReduxMod.Settings.DisabledManagers.Contains(d)
+                    )
+                    .OrderBy(d => d.order),
+            ];
+
+        public override void DoTabContents(Rect canvas)
+        {
+            var leftRow = new Rect(0f, 0f, ManagerTab.DefaultLeftRowSize, canvas.height);
+            var contentCanvas = new Rect(
+                leftRow.xMax + Margin,
+                0f,
+                canvas.width - leftRow.width - Margin,
+                canvas.height
+            );
+
+            var defs = DefsWithDefaultSettings;
+            if (Selected == null || !defs.Contains(Selected))
+            {
+                Selected = defs.FirstOrDefault();
+            }
+
+            DoJobDefList(leftRow, defs);
+
+            if (
+                Selected != null
+                && settings.ManagerDefaultSettingsFor<ManagerDefaultSettings>(Selected)
+                    is ManagerDefaultSettings defaultSettings
+            )
+            {
+                using var _g = GUIScope.WidgetGroup(contentCanvas);
+                defaultSettings.DoTabContents(contentCanvas.AtZero());
+            }
+        }
+
+        private void DoJobDefList(Rect rect, List<ManagerDef> defs)
+        {
+            Widgets.DrawMenuSection(rect);
+
+            using var scrollView = GUIScope.ScrollView(rect, _jobDefListScrollViewStatus);
+            using var _g = GUIScope.WidgetGroup(scrollView.ViewRect);
+
+            var y = 0f;
+            for (var i = 0; i < defs.Count; i++)
+            {
+                var def = defs[i];
+                var row = new Rect(0f, y, scrollView.ViewRect.width, ListEntryHeight);
+
+                Widgets.DrawHighlightIfMouseover(row);
+                if (Selected == def)
+                {
+                    Widgets.DrawHighlightSelected(row);
+                }
+                if (i % 2 == 1)
+                {
+                    Widgets.DrawAltRect(row);
+                }
+
+                IlyvionWidgets.Label(
+                    row.TrimLeft(Margin).TrimRight(Margin),
+                    def.label.CapitalizeFirst(),
+                    TextAnchor.MiddleLeft
+                );
+
+                if (Widgets.ButtonInvisible(row))
+                {
+                    Selected = def;
+                }
+
+                y += row.height;
+            }
+
+            scrollView.Height = y;
+        }
+    }
+
     private sealed class PerformanceSettings(Settings settings) : Tab
     {
-        public override string Title =>
-            "ColonyManagerRedux.PerformanceSettingsTabLabel".Translate();
+        public override string Title => LanguageData.PerformanceSettingsTabLabel;
 
         public override void DoTabContents(Rect inRect)
         {
@@ -563,7 +730,7 @@ public class Settings : ModSettings
                 ref position,
                 width,
                 settings.DrawPerformanceSettings,
-                "ColonyManagerRedux.PerformanceSettingsTabLabel".Translate()
+                LanguageData.PerformanceSettingsTabLabel
             );
 
             if (settings._showAdvancedPerformanceSettings)
@@ -601,8 +768,10 @@ public class Settings : ModSettings
     {
         ColonyManagerReduxMod.Instance.LogDebug("Loading manager job defs");
         _managerSettings.AddRange(MakeManagerSettings());
+        _managerDefaultSettings.AddRange(MakeManagerDefaultSettings());
 
         _currentManagerSettings = _sharedManagerSettings = new(this);
+        _jobDefaultsTab = new(this);
         _performanceSettings = new(this);
     }
 
@@ -631,17 +800,52 @@ public class Settings : ModSettings
         }
     }
 
+    private static IEnumerable<ManagerDefaultSettings> MakeManagerDefaultSettings()
+    {
+        foreach (
+            var managerDef in DefDatabase<ManagerDef>
+                .AllDefs.Where(m => m.managerDefaultSettingsClass != null)
+                .OrderBy(m => m.order)
+        )
+        {
+            ManagerDefaultSettings? managerDefaultSettings = null;
+            try
+            {
+                managerDefaultSettings = ManagerDefMaker.MakeManagerDefaultSettings(managerDef)!;
+            }
+            catch (Exception err)
+            {
+                ColonyManagerReduxMod.Instance.LogError(
+                    $"Could not create {nameof(ManagerDefaultSettings)} instance for "
+                        + $"{managerDef.defName} because it threw an exception: \n{err}"
+                );
+                continue;
+            }
+            yield return managerDefaultSettings;
+        }
+    }
+
     internal void DoSettingsWindowContents(Rect rect)
     {
-        var rowCount = (int)Math.Ceiling((double)(_managerSettings.Count + 1) / 5);
+        var rowCount = (int)Math.Ceiling((double)(_managerSettings.Count + 2) / 5);
         rect.yMin += (rowCount * SectionHeaderHeight) + Margin;
+        var resetButtonsRect = new Rect(
+            rect.x,
+            rect.yMax - ListEntryHeight,
+            rect.width,
+            ListEntryHeight
+        );
+        rect.yMax -= ListEntryHeight + Margin;
         Widgets.DrawMenuSection(rect);
         _ = TabDrawer.DrawTabs(rect, TabList, rowCount, null);
 
         try
         {
-            using var _g = GUIScope.WidgetGroup(rect);
-            _currentManagerSettings.DoTabContents(rect.AtZero());
+            using (GUIScope.WidgetGroup(rect))
+            {
+                _currentManagerSettings.DoTabContents(rect.AtZero());
+            }
+            DrawResetButtons(resetButtonsRect);
         }
         catch (Exception err)
         {
@@ -656,26 +860,12 @@ public class Settings : ModSettings
     {
         var start = pos;
 
-        if (Prefs.DevMode)
-        {
-            Utilities.DrawToggle(
-                ref pos,
-                width,
-                "ColonyManagerRedux.DoVerboseLogging".Translate(),
-                "ColonyManagerRedux.DoVerboseLogging.Tip".Translate(),
-                ref _doVerboseLogging
-            );
-        }
-
         var rect = new Rect(pos.x, pos.y, width, ListEntryHeight);
         pos.y += ListEntryHeight;
 
         // labels
         Text.Anchor = TextAnchor.MiddleLeft;
-        Widgets.Label(
-            rect.TrimLeft(Margin),
-            "ColonyManagerRedux.ManagerDefaultUpdateInterval".Translate()
-        );
+        Widgets.Label(rect.TrimLeft(Margin), LanguageData.ManagerDefaultUpdateInterval);
         Text.Anchor = TextAnchor.MiddleRight;
         Widgets.Label(rect.TrimRight(Margin), DefaultUpdateInterval.Label);
         Text.Anchor = TextAnchor.UpperLeft;
@@ -698,16 +888,16 @@ public class Settings : ModSettings
         Utilities.DrawToggle(
             ref pos,
             width,
-            "ColonyManagerRedux.NewJobsAreImmediatelyOutdated".Translate(),
-            "ColonyManagerRedux.NewJobsAreImmediatelyOutdated.Tip".Translate(),
+            LanguageData.NewJobsAreImmediatelyOutdated.Self,
+            LanguageData.NewJobsAreImmediatelyOutdated.Tip,
             ref _newJobsAreImmediatelyOutdated
         );
 
         Utilities.DrawToggle(
             ref pos,
             width,
-            "ColonyManagerRedux.RecordHistoricalData".Translate(),
-            "ColonyManagerRedux.RecordHistoricalData.Tip".Translate(),
+            LanguageData.RecordHistoricalData.Self,
+            LanguageData.RecordHistoricalData.Tip,
             ref _recordHistoricalData,
             true
         );
@@ -715,8 +905,8 @@ public class Settings : ModSettings
         Utilities.DrawToggle(
             ref pos,
             width,
-            "ColonyManagerRedux.NewJobsShouldBeResourceLocked".Translate(),
-            "ColonyManagerRedux.NewJobsShouldBeResourceLocked.Tip".Translate(),
+            LanguageData.NewJobsShouldBeResourceLocked.Self,
+            LanguageData.NewJobsShouldBeResourceLocked.Tip,
             ref _newJobsShouldBeResourceLocked
         );
 
@@ -728,22 +918,150 @@ public class Settings : ModSettings
             width,
             SliderHeight,
             MaxDesignationsPerJob > 0
-                ? "ColonyManagerRedux.ManagerSettings.MaxDesignationsPerJob".Translate(
-                    MaxDesignationsPerJob
+                ? LanguageData.ManagerSettings.MaxDesignationsPerJob.Self(MaxDesignationsPerJob)
+                : LanguageData.ManagerSettings.NoMaxDesignationsPerJob,
+            LanguageData.ManagerSettings.MaxDesignationsPerJob.Tip
+        );
+
+        DrawIntSliderConfig(
+            _jobTimeLimitHours,
+            v => _jobTimeLimitHours = v,
+            MaxJobTimeLimitHours,
+            ref pos,
+            width,
+            SliderHeight,
+            JobTimeLimitHours > 0
+                ? LanguageData.ManagerSettings.JobTimeLimit.Self(
+                    JobTimeLimitTicks.ToStringTicksToPeriodVerboseFull()
                 )
-                : "ColonyManagerRedux.ManagerSettings.NoMaxDesignationsPerJob".Translate(),
-            "ColonyManagerRedux.ManagerSettings.MaxDesignationsPerJob.Tip".Translate()
+                : LanguageData.ManagerSettings.NoJobTimeLimit,
+            LanguageData.ManagerSettings.JobTimeLimit.Tip
         );
 
         Utilities.DrawToggle(
             ref pos,
             width,
-            "ColonyManagerRedux.ShowInfoCardButtonsWherePossible".Translate(),
-            "ColonyManagerRedux.ShowInfoCardButtonsWherePossible.Tip".Translate(),
+            LanguageData.ShowInfoCardButtonsWherePossible.Self,
+            LanguageData.ShowInfoCardButtonsWherePossible.Tip,
             ref _showInfoCardButtonsWherePossible
         );
 
         return pos.y - start.y;
+    }
+
+    private static float DrawWorkPriorityRepair(Vector2 pos, float width)
+    {
+        var start = pos;
+
+        string text = LanguageData.ManagerSettings.WorkPriorityRepair.Explanation;
+        var textHeight = Text.CalcHeight(text, width - (2 * Margin));
+        Widgets.Label(new Rect(pos.x + Margin, pos.y, width - (2 * Margin), textHeight), text);
+        pos.y += textHeight + Margin;
+
+        var buttonRect = new Rect(pos.x + Margin, pos.y, width - (2 * Margin), ListEntryHeight);
+        pos.y += ListEntryHeight + Margin;
+        if (Widgets.ButtonText(buttonRect, LanguageData.ManagerSettings.WorkPriorityRepair.Button))
+        {
+            Find.WindowStack.Add(
+                Dialog_MessageBox.CreateConfirmation(
+                    LanguageData.ManagerSettings.WorkPriorityRepair.Confirm,
+                    () =>
+                    {
+                        var repaired = TradingWorkTypePriorities.Repair(
+                            TradingWorkTypePriorities.AllPawnsInGame
+                        );
+                        Messages.Message(
+                            LanguageData.ManagerSettings.WorkPriorityRepair.Done(repaired),
+                            MessageTypeDefOf.PositiveEvent,
+                            false
+                        );
+                    },
+                    true
+                )
+            );
+        }
+
+        return pos.y - start.y;
+    }
+
+    private static float DrawIntegrations(Vector2 pos, float width)
+    {
+        var start = pos;
+
+        string text = LanguageData.ManagerSettings.Integrations.Explanation;
+        var textHeight = Text.CalcHeight(text, width - (2 * Margin));
+        Widgets.Label(new Rect(pos.x + Margin, pos.y, width - (2 * Margin), textHeight), text);
+        pos.y += textHeight + Margin;
+
+        for (var i = 0; i < ModIntegrations.All.Count; i++)
+        {
+            var integration = ModIntegrations.All[i];
+            var status = integration.Status;
+            var rect = new Rect(pos.x + Margin, pos.y, width - (2 * Margin), ListEntryHeight);
+            pos.y += ListEntryHeight;
+
+            if (i % 2 == 0)
+            {
+                Widgets.DrawLightHighlight(rect);
+            }
+            Widgets.DrawHighlightIfMouseover(rect);
+
+            var steamRect = new Rect(
+                rect.x + Margin,
+                rect.y + ((rect.height - SteamIconSize) / 2),
+                SteamIconSize,
+                SteamIconSize
+            );
+            TooltipHandler.TipRegion(
+                steamRect,
+                LanguageData.ManagerSettings.Integrations.OpenWorkshopPage
+            );
+            if (Widgets.ButtonImage(steamRect, Resources.Steam))
+            {
+                SteamUtility.OpenUrl(integration.WorkshopUrl);
+            }
+
+            IlyvionWidgets.Label(
+                rect.TrimLeft(steamRect.xMax - rect.x + Margin),
+                integration.Label,
+                TextAnchor.MiddleLeft
+            );
+            IlyvionWidgets.Label(
+                rect.TrimRight(Margin),
+                LanguageData.ManagerSettings.Integrations.Status.Self(status),
+                TextAnchor.MiddleRight,
+                color: IntegrationStatusColor(status)
+            );
+
+            TooltipHandler.TipRegion(rect, IntegrationStatusTip(integration, status));
+        }
+
+        return pos.y - start.y;
+    }
+
+    private static Color IntegrationStatusColor(ModIntegrationStatus status) =>
+        status switch
+        {
+            ModIntegrationStatus.Active => Color.green,
+            ModIntegrationStatus.NotLoaded => ColorLibrary.RedReadable,
+            ModIntegrationStatus.Failed => Color.yellow,
+            ModIntegrationStatus.NotInstalled => NotInstalledColor,
+            ModIntegrationStatus.Inactive or _ => Color.grey,
+        };
+
+    private const float SteamIconSize = 18f;
+
+    private static readonly Color NotInstalledColor = new(0.4f, 0.4f, 0.4f);
+
+    private static string IntegrationStatusTip(
+        ModIntegration integration,
+        ModIntegrationStatus status
+    )
+    {
+        string tip = LanguageData.ManagerSettings.Integrations.Status.Tip(status);
+        return status == ModIntegrationStatus.Failed
+            ? tip + "\n\n" + integration.Problems.ToLineList("- ")
+            : tip;
     }
 
     private float DrawThreshold(Vector2 pos, float width)
@@ -757,25 +1075,32 @@ public class Settings : ModSettings
             ref pos,
             width,
             SliderHeight,
-            "ColonyManagerRedux.ManagerSettings.TargetCount".Translate(DefaultTargetCount)
+            LanguageData.ManagerSettings.TargetCount(DefaultTargetCount)
         );
 
         var countAllOnMapToggleRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
         pos.y += ListEntryHeight;
         Utilities.DrawToggle(
             countAllOnMapToggleRect,
-            "ColonyManagerRedux.Threshold.CountAllOnMap".Translate(),
-            "ColonyManagerRedux.Threshold.CountAllOnMap.Tip".Translate(),
+            LanguageData.Threshold.CountAllOnMap.Self,
+            LanguageData.Threshold.CountAllOnMap.Tip,
             ref _defaultCountAllOnMap,
             true
+        );
+        Utilities.DrawToggle(
+            ref pos,
+            width,
+            LanguageData.Threshold.CountInstalledBuildings.Self,
+            LanguageData.Threshold.CountInstalledBuildings.Tip,
+            ref _defaultCountInstalledBuildings
         );
 
         Utilities.DrawReachabilityToggle(ref pos, width, ref _defaultShouldCheckReachable);
         Utilities.DrawToggle(
             ref pos,
             width,
-            "ColonyManagerRedux.Threshold.PathBasedDistance".Translate(),
-            "ColonyManagerRedux.Threshold.PathBasedDistance.Tip".Translate(),
+            LanguageData.Threshold.PathBasedDistance.Self,
+            LanguageData.Threshold.PathBasedDistance.Tip,
             ref _defaultUsePathBasedDistance,
             true
         );
@@ -811,8 +1136,7 @@ public class Settings : ModSettings
             adjustButtonLabels[2 + (2 * i)] =
                 $"ColonyManagerRedux.ManagerSettings.IncreaseCustomUpdateIntervalBy{unit}".Translate();
         }
-        var addButtonLabel =
-            "ColonyManagerRedux.ManagerSettings.AddCustomUpdateIntervals".Translate();
+        var addButtonLabel = LanguageData.ManagerSettings.AddCustomUpdateIntervals;
 
         var totalButtonsWidth = Margin;
         foreach (var label in adjustButtonLabels)
@@ -847,9 +1171,25 @@ public class Settings : ModSettings
         rowPos.x += Margin;
         if (RowButton(addButtonLabel, ref rowPos))
         {
-            _customUpdateIntervalTickList.Add(_addCustomUpdateIntervalTicks);
-            _customUpdateIntervalTickList.Sort();
-            _addCustomUpdateIntervalTicks = DefaultCustomUpdateIntervalTicks;
+            var rejection = TryAddCustomUpdateInterval(_addCustomUpdateIntervalTicks) switch
+            {
+                AddCustomUpdateIntervalResult.NotPositive => LanguageData
+                    .ManagerSettings
+                    .CustomUpdateIntervalNotPositive,
+                AddCustomUpdateIntervalResult.AlreadyExists =>
+                    LanguageData.ManagerSettings.CustomUpdateIntervalAlreadyExists(
+                        _addCustomUpdateIntervalTicks.ToStringTicksToPeriodVerboseFull()
+                    ),
+                AddCustomUpdateIntervalResult.Added or _ => (TaggedString?)null,
+            };
+            if (rejection is { } message)
+            {
+                Messages.Message(message, MessageTypeDefOf.RejectInput, false);
+            }
+            else
+            {
+                _addCustomUpdateIntervalTicks = DefaultCustomUpdateIntervalTicks;
+            }
         }
         pos.y += ListEntryHeight + Margin;
 
@@ -905,32 +1245,40 @@ public class Settings : ModSettings
         Utilities.DrawToggle(
             ref pos,
             width,
-            "ColonyManagerRedux.ManagerSettings.AlertSettings.ShowNoManagerAlert".Translate(),
-            "ColonyManagerRedux.ManagerSettings.AlertSettings.ShowNoManagerAlert.Tip".Translate(),
+            LanguageData.ManagerSettings.AlertSettings.ShowNoManagerAlert.Self,
+            LanguageData.ManagerSettings.AlertSettings.ShowNoManagerAlert.Tip,
             ref _showNoManagerAlert
         );
 
         Utilities.DrawToggle(
             ref pos,
             width,
-            "ColonyManagerRedux.ManagerSettings.AlertSettings.ShowNoTableAlert".Translate(),
-            "ColonyManagerRedux.ManagerSettings.AlertSettings.ShowNoTableAlert.Tip".Translate(),
+            LanguageData.ManagerSettings.AlertSettings.ShowNoTableAlert.Self,
+            LanguageData.ManagerSettings.AlertSettings.ShowNoTableAlert.Tip,
             ref _showNoTableAlert
         );
 
         Utilities.DrawToggle(
             ref pos,
             width,
-            "ColonyManagerRedux.ManagerSettings.AlertSettings.ShowNoTableNeededAlert".Translate(),
-            "ColonyManagerRedux.ManagerSettings.AlertSettings.ShowNoTableNeededAlert.Tip".Translate(),
+            LanguageData.ManagerSettings.AlertSettings.ShowNoTableNeededAlert.Self,
+            LanguageData.ManagerSettings.AlertSettings.ShowNoTableNeededAlert.Tip,
             ref _showNoTableNeededAlert
         );
 
         Utilities.DrawToggle(
             ref pos,
             width,
-            "ColonyManagerRedux.ManagerSettings.AlertSettings.ShowJobsNotUpdatingAlert".Translate(),
-            "ColonyManagerRedux.ManagerSettings.AlertSettings.ShowJobsNotUpdatingAlert.Tip".Translate(),
+            LanguageData.ManagerSettings.AlertSettings.ShowJobsErroredAlert.Self,
+            LanguageData.ManagerSettings.AlertSettings.ShowJobsErroredAlert.Tip,
+            ref _showJobsErroredAlert
+        );
+
+        Utilities.DrawToggle(
+            ref pos,
+            width,
+            LanguageData.ManagerSettings.AlertSettings.ShowJobsNotUpdatingAlert.Self,
+            LanguageData.ManagerSettings.AlertSettings.ShowJobsNotUpdatingAlert.Tip,
             ref _showJobsNotUpdatingAlert
         );
 
@@ -946,7 +1294,7 @@ public class Settings : ModSettings
                 ref pos,
                 width,
                 SliderHeight,
-                "ColonyManagerRedux.ManagerSettings.AlertSettings.DaysBeforeShowingAlert".Translate(
+                LanguageData.ManagerSettings.AlertSettings.DaysBeforeShowingAlert(
                     _daysBeforeShowingAlert.ToString("F1", CultureInfo.InvariantCulture)
                 ),
                 minValue: 0.5f,
@@ -966,7 +1314,7 @@ public class Settings : ModSettings
                 ref pos,
                 width,
                 SliderHeight,
-                "ColonyManagerRedux.ManagerSettings.AlertSettings.DaysBeforeShowingHighAlert".Translate(
+                LanguageData.ManagerSettings.AlertSettings.DaysBeforeShowingHighAlert(
                     _daysBeforeShowingHighAlert.ToString("F1", CultureInfo.InvariantCulture)
                 ),
                 minValue: _daysBeforeShowingAlert,
@@ -986,7 +1334,7 @@ public class Settings : ModSettings
                 ref pos,
                 width,
                 SliderHeight,
-                "ColonyManagerRedux.ManagerSettings.AlertSettings.DaysBeforeShowingCriticalAlert".Translate(
+                LanguageData.ManagerSettings.AlertSettings.DaysBeforeShowingCriticalAlert(
                     _daysBeforeShowingCriticalAlert.ToString("F1", CultureInfo.InvariantCulture)
                 ),
                 minValue: _daysBeforeShowingHighAlert,
@@ -1030,11 +1378,53 @@ public class Settings : ModSettings
     internal static int AdjustCustomIntervalTicks(int current, int delta) =>
         Mathf.Max(0, current + delta);
 
+    internal enum AddCustomUpdateIntervalResult
+    {
+        Added,
+        NotPositive,
+        AlreadyExists,
+    }
+
+    /// <summary>
+    /// Adds a custom update interval unless it is zero or less, or a built-in or existing custom
+    /// interval already has that tick count.
+    /// </summary>
+    internal AddCustomUpdateIntervalResult TryAddCustomUpdateInterval(int ticks)
+    {
+        if (ticks <= 0)
+        {
+            return AddCustomUpdateIntervalResult.NotPositive;
+        }
+        if (
+            UpdateInterval.BuiltInTicks.Contains(ticks)
+            || _customUpdateIntervalTickList.Contains(ticks)
+        )
+        {
+            return AddCustomUpdateIntervalResult.AlreadyExists;
+        }
+
+        _customUpdateIntervalTickList.Add(ticks);
+        _customUpdateIntervalTickList.Sort();
+        return AddCustomUpdateIntervalResult.Added;
+    }
+
+    /// <summary>
+    /// Returns the given custom update intervals sorted, without values of zero or less,
+    /// duplicates, or values a built-in interval has.
+    /// </summary>
+    internal static List<int> NormalizeCustomUpdateIntervals(IEnumerable<int> ticks) =>
+        [
+            .. ticks
+                .Where(t => t > 0 && !UpdateInterval.BuiltInTicks.Contains(t))
+                .Distinct()
+                .OrderBy(t => t),
+        ];
+
     private float DrawDisableManagers(Vector2 pos, float width)
     {
         var start = pos;
 
-        var text = "ColonyManagerRedux.ManagerSettings.DisableManagers.Tip".Translate();
+        var text = LanguageData.ManagerSettings.DisableManagers.Tip;
         float height = -1;
         using (GUIScope.Font(GameFont.Tiny))
         {
@@ -1066,8 +1456,8 @@ public class Settings : ModSettings
         Utilities.DrawToggle(
             ref pos,
             width,
-            "ColonyManagerRedux.ManagerSettings.AutoApplyDefaultTemplateOnFirstStation".Translate(),
-            "ColonyManagerRedux.ManagerSettings.AutoApplyDefaultTemplateOnFirstStation.Tip".Translate(),
+            LanguageData.ManagerSettings.AutoApplyDefaultTemplateOnFirstStation.Self,
+            LanguageData.ManagerSettings.AutoApplyDefaultTemplateOnFirstStation.Tip,
             ref _autoApplyDefaultTemplateOnFirstStation
         );
 
@@ -1075,15 +1465,12 @@ public class Settings : ModSettings
         pos.y += ListEntryHeight;
 
         Text.Anchor = TextAnchor.MiddleLeft;
-        Widgets.Label(
-            rect.TrimLeft(Margin),
-            "ColonyManagerRedux.ManagerSettings.DefaultTemplate".Translate()
-        );
+        Widgets.Label(rect.TrimLeft(Margin), LanguageData.ManagerSettings.DefaultTemplate.Self);
         Text.Anchor = TextAnchor.MiddleRight;
         Widgets.Label(
             rect.TrimRight(Margin),
             string.IsNullOrEmpty(_defaultTemplateName)
-                ? "ColonyManagerRedux.ManagerSettings.DefaultTemplate.None".Translate().Resolve()
+                ? LanguageData.ManagerSettings.DefaultTemplate.None.Resolve()
                 : _defaultTemplateName
         );
         Text.Anchor = TextAnchor.UpperLeft;
@@ -1094,7 +1481,7 @@ public class Settings : ModSettings
             var options = new List<FloatMenuOption>
             {
                 new(
-                    "ColonyManagerRedux.ManagerSettings.DefaultTemplate.None".Translate(),
+                    LanguageData.ManagerSettings.DefaultTemplate.None,
                     () => DefaultTemplateName = null
                 ),
             };
@@ -1111,6 +1498,46 @@ public class Settings : ModSettings
         return pos.y - start.y;
     }
 
+#if !v1_5
+    private static readonly GravshipJobConflictResolution[] _gravshipJobConflictResolutions =
+        Enum.GetValues<GravshipJobConflictResolution>();
+
+    private float DrawGravshipSettings(Vector2 pos, float width)
+    {
+        var start = pos;
+
+        var rect = new Rect(pos.x, pos.y, width, ListEntryHeight);
+        pos.y += ListEntryHeight;
+
+        Text.Anchor = TextAnchor.MiddleLeft;
+        Widgets.Label(
+            rect.TrimLeft(Margin),
+            LanguageData.ManagerSettings.GravshipJobConflictResolution.Self
+        );
+        Text.Anchor = TextAnchor.MiddleRight;
+        Widgets.Label(
+            rect.TrimRight(Margin),
+            LanguageData.ManagerSettings.GravshipJobConflictResolution.Of(
+                _gravshipJobConflictResolution
+            )
+        );
+        Text.Anchor = TextAnchor.UpperLeft;
+
+        Widgets.DrawHighlightIfMouseover(rect);
+        if (Widgets.ButtonInvisible(rect))
+        {
+            var options = _gravshipJobConflictResolutions.Select(resolution => new FloatMenuOption(
+                LanguageData.ManagerSettings.GravshipJobConflictResolution.Of(resolution),
+                () => GravshipJobConflictResolution = resolution
+            ));
+
+            Find.WindowStack.Add(new FloatMenu([.. options]));
+        }
+
+        return pos.y - start.y;
+    }
+#endif // !v1_5
+
     private const int MaxOperationsPerTick = 30;
     private const int MaxTicksBetweenOperations = 60;
 
@@ -1125,12 +1552,10 @@ public class Settings : ModSettings
             ref pos,
             width,
             SliderHeight,
-            "ColonyManagerRedux.PerformanceSettings.OperationsPerTick".Translate(
+            LanguageData.PerformanceSettings.OperationsPerTick.Self(
                 _operationsPerTick.ToString(CultureInfo.InvariantCulture)
             ),
-            "ColonyManagerRedux.PerformanceSettings.OperationsPerTick.Tip".Translate(
-                _operationsPerTick.ToString(CultureInfo.InvariantCulture)
-            ),
+            LanguageData.PerformanceSettings.OperationsPerTick.Tip,
             1
         );
 
@@ -1143,19 +1568,15 @@ public class Settings : ModSettings
             ref pos,
             width,
             SliderHeight,
-            "ColonyManagerRedux.PerformanceSettings.TicksBetweenOperations".Translate(
-                ticsBetweenOperationsText
-            ),
-            "ColonyManagerRedux.PerformanceSettings.TicksBetweenOperations.Tip".Translate(
-                ticsBetweenOperationsText
-            )
+            LanguageData.PerformanceSettings.TicksBetweenOperations.Self(ticsBetweenOperationsText),
+            LanguageData.PerformanceSettings.TicksBetweenOperations.Tip
         );
 
         Utilities.DrawToggle(
             ref pos,
             width,
-            "ColonyManagerRedux.PerformanceSettings.AdvancedPerformanceSettings".Translate(),
-            "ColonyManagerRedux.PerformanceSettings.AdvancedPerformanceSettings.Tip".Translate(),
+            LanguageData.PerformanceSettings.AdvancedPerformanceSettings.Self,
+            LanguageData.PerformanceSettings.AdvancedPerformanceSettings.Tip,
             ref _showAdvancedPerformanceSettings
         );
 
@@ -1207,10 +1628,7 @@ public class Settings : ModSettings
         float width
     )
     {
-        if (coroutineSettings == null)
-        {
-            throw new ArgumentNullException(nameof(coroutineSettings));
-        }
+        ArgumentNullException.ThrowIfNull(coroutineSettings);
 
         var start = pos;
 
@@ -1223,9 +1641,9 @@ public class Settings : ModSettings
                 MaxOperationsPerTick,
                 ref pos,
                 width,
-                "ColonyManagerRedux.PerformanceSettings.OperationsPerTick",
-                "ColonyManagerRedux.PerformanceSettings.OperationsPerTick.Tip",
-                "ColonyManagerRedux.PerformanceSettings.UseGlobalValue",
+                LanguageData.Keys.PerformanceSettings.OperationsPerTick.Self,
+                LanguageData.Keys.PerformanceSettings.OperationsPerTick.Tip,
+                LanguageData.Keys.PerformanceSettings.UseGlobalValue.Self,
                 0
             );
         }
@@ -1242,9 +1660,9 @@ public class Settings : ModSettings
                 MaxTicksBetweenOperations,
                 ref pos,
                 width,
-                "ColonyManagerRedux.PerformanceSettings.TicksBetweenOperations",
-                "ColonyManagerRedux.PerformanceSettings.TicksBetweenOperations.Tip",
-                "ColonyManagerRedux.PerformanceSettings.UseGlobalValue",
+                LanguageData.Keys.PerformanceSettings.TicksBetweenOperations.Self,
+                LanguageData.Keys.PerformanceSettings.TicksBetweenOperations.Tip,
+                LanguageData.Keys.PerformanceSettings.UseGlobalValue.Self,
                 -1,
                 v => $"{v} ({v.ToStringSecondsFromTicks()})"
             );
@@ -1330,39 +1748,12 @@ public class Settings : ModSettings
             roundTo: 1f
         );
 
-    private static UpdateInterval TicksToInterval(int ticks)
-    {
-        var matchedTicks = FindMatchingTicks(
-            Utilities.UpdateIntervalOptions.Select(i => i.Ticks),
-            ticks
-        );
-        return matchedTicks == null
-            ? UpdateInterval.Daily
-            : Utilities.UpdateIntervalOptions.First(i => i.Ticks == matchedTicks.Value);
-    }
-
-    /// <summary>
-    /// Pure linear search behind <see cref="TicksToInterval"/>, decoupled from live, translated
-    /// <see cref="UpdateInterval"/> objects. Returns the first matching tick count, or null if
-    /// none of <paramref name="optionTicks"/> equal <paramref name="ticks"/>.
-    /// </summary>
-    internal static int? FindMatchingTicks(IEnumerable<int> optionTicks, int ticks)
-    {
-        foreach (var optionTick in optionTicks)
-        {
-            if (optionTick == ticks)
-            {
-                return optionTick;
-            }
-        }
-
-        return null;
-    }
+    private static UpdateInterval TicksToInterval(int ticks) =>
+        Utilities.UpdateIntervalFromTicks(ticks) ?? UpdateInterval.Daily;
 
     /// <inheritdoc/>
     public override void ExposeData()
     {
-        Scribe_Values.Look(ref _doVerboseLogging, "doVerboseLogging", false);
         Scribe_Values.Look(
             ref _defaultUpdateIntervalTicks,
             "defaultUpdateInterval",
@@ -1372,6 +1763,11 @@ public class Settings : ModSettings
         Scribe_Values.Look(ref _defaultShouldCheckReachable, "defaultShouldCheckReachable", true);
         Scribe_Values.Look(ref _defaultUsePathBasedDistance, "defaultUsePathBasedDistance", false);
         Scribe_Values.Look(ref _defaultCountAllOnMap, "defaultCountAllOnMap", false);
+        Scribe_Values.Look(
+            ref _defaultCountInstalledBuildings,
+            "defaultCountInstalledBuildings",
+            false
+        );
         Scribe_Values.Look(
             ref _newJobsAreImmediatelyOutdated,
             "newJobsAreImmediatelyOutdated",
@@ -1389,6 +1785,7 @@ public class Settings : ModSettings
             true
         );
         Scribe_Values.Look(ref _maxDesignationsPerJob, "maxDesignationsPerJob");
+        Scribe_Values.Look(ref _jobTimeLimitHours, "jobTimeLimitHours", DefaultJobTimeLimitHours);
         Scribe_Values.Look(
             ref _autoApplyDefaultTemplateOnFirstStation,
             "autoApplyDefaultTemplateOnFirstStation",
@@ -1411,8 +1808,20 @@ public class Settings : ModSettings
             2f
         );
         Scribe_Values.Look(ref _showNoTableNeededAlert, "showNoTableNeededAlert", true);
+        Scribe_Values.Look(ref _showJobsErroredAlert, "showJobsErroredAlert", true);
 
+#if !v1_5
+        Scribe_Values.Look(
+            ref _gravshipJobConflictResolution,
+            "gravshipJobConflictResolution",
+            GravshipJobConflictResolution.AlwaysAsk
+        );
+#endif // !v1_5
+
+        RemoveEntriesOfUnknownClass<ManagerSettings>("jobSettings");
         Scribe_Collections.Look(ref _managerSettings, "jobSettings", LookMode.Deep);
+        RemoveEntriesOfUnknownClass<ManagerDefaultSettings>("jobDefaultSettings");
+        Scribe_Collections.Look(ref _managerDefaultSettings, "jobDefaultSettings", LookMode.Deep);
         Scribe_Collections.Look(ref _disabledManagers, "disabledManagers", LookMode.Def);
 
         Scribe_Values.Look(ref _operationsPerTick, "operationsPerTick", 10);
@@ -1438,56 +1847,182 @@ public class Settings : ModSettings
         if (Scribe.mode == LoadSaveMode.LoadingVars)
         {
             _managerSettings ??= [.. MakeManagerSettings()];
-            EnsureManagerSettingsAreCorrect();
+            _managerDefaultSettings ??= [.. MakeManagerDefaultSettings()];
 
             _disabledManagers ??= [];
-            _customUpdateIntervalTickList ??= [];
+            _customUpdateIntervalTickList = NormalizeCustomUpdateIntervals(
+                _customUpdateIntervalTickList ?? []
+            );
 
             _coroutineOperationsPerTick ??= [];
             _coroutineTicksBetweenOperations ??= [];
         }
+        else if (Scribe.mode == LoadSaveMode.PostLoadInit)
+        {
+            // Migrate before reconciling: reconciliation below prunes any jobSettings entry
+            // whose def no longer has a managerSettingsClass, which is exactly what identifies a
+            // legacy entry here. Migration runs in PostLoadInit so that legacy entries' own
+            // PostLoadInit-conditioned fixups (e.g. ManagerSettings_Livestock's
+            // defaultButcherExcess-to-cullingStrategy conversion) have already applied by the
+            // time their values are copied out.
+            MigrateLegacyManagerDefaultSettings();
+
+            EnsureManagerSettingsAreCorrect();
+            EnsureManagerDefaultSettingsAreCorrect();
+        }
     }
 
-    private void EnsureManagerSettingsAreCorrect()
+    /// <summary>
+    /// While loading, removes the entries of the deep-saved list <paramref name="label"/> whose
+    /// <c>Class</c> no loaded assembly defines, such as the settings of a manager feature added
+    /// by a mod that is no longer active, so Scribe skips them instead of logging errors.
+    /// </summary>
+    internal static void RemoveEntriesOfUnknownClass<T>(string label)
     {
-        var allManagerDefs = DefDatabase<ManagerDef>
-            .AllDefs.Where(m => m.managerSettingsClass != null)
-            .ToHashSet();
-
-        // remove settings that should no longer be here
-        for (var i = _managerSettings.Count - 1; i >= 0; i--)
+        if (
+            Scribe.mode != LoadSaveMode.LoadingVars
+            || Scribe.loader.curXmlParent?[label] is not { } list
+        )
         {
-            var item = _managerSettings[i];
+            return;
+        }
+
+        foreach (var entry in list.ChildNodes.OfType<XmlElement>().ToList())
+        {
+            var className = entry.GetAttribute("Class");
+            if (
+                className.NullOrEmpty()
+                || BackCompatibility.GetBackCompatibleType(typeof(T), className, entry) != null
+            )
+            {
+                continue;
+            }
+
+            ColonyManagerReduxMod.Instance.LogVerboseMessage(() =>
+                $"Skipping {label} entry of class {className}, which no active mod defines"
+            );
+            _ = list.RemoveChild(entry);
+        }
+    }
+
+    /// <summary>
+    /// One-time migration for a save written before default-value settings for a job (target
+    /// counts, culling behavior, etc.) moved out of that job's own <see cref="ManagerSettings"/>
+    /// subclass into a dedicated <see cref="ManagerDefaultSettings"/> subclass. The old
+    /// per-job classes (e.g. ManagerSettings_Foraging) still exist, unreferenced by any
+    /// <see cref="ManagerDef.managerSettingsClass"/>, purely so Scribe can still deserialize old
+    /// save data into them here, for <see cref="ManagerDefaultSettings.MigrateFrom"/> to read.
+    /// A migrated legacy entry is removed from <see cref="_managerSettings"/> so it's neither
+    /// migrated again nor saved again; since no <see cref="ManagerDef"/> references these legacy
+    /// classes any more, nothing ever re-creates one.
+    /// </summary>
+    private void MigrateLegacyManagerDefaultSettings() =>
+        MigrateLegacyManagerDefaultSettings(_managerSettings, _managerDefaultSettings);
+
+    internal static void MigrateLegacyManagerDefaultSettings(
+        List<ManagerSettings> managerSettings,
+        List<ManagerDefaultSettings> managerDefaultSettings
+    )
+    {
+        List<ManagerSettings>? migrated = null;
+        foreach (var legacy in managerSettings)
+        {
+            if (legacy == null || legacy.Def == null)
+            {
+                continue;
+            }
+
+            var def = legacy.Def;
+            var target = FindManagerDefaultSettingsFor(managerDefaultSettings, def);
+            if (target == null || !target.MigrateFrom(legacy))
+            {
+                continue;
+            }
+
+            migrated ??= [];
+            migrated.Add(legacy);
+            ColonyManagerReduxMod.Instance.LogMessage(
+                $"Migrated legacy default settings for {def} to the new Job Defaults format"
+            );
+        }
+
+        if (migrated != null)
+        {
+            _ = managerSettings.RemoveAll(migrated.Contains);
+        }
+    }
+
+    // Migration runs in PostLoadInit before EnsureManagerDefaultSettingsAreCorrect(), which is
+    // what normally strips null/invalid entries left behind by Scribe's Deep collection loading
+    // — so, unlike the other Def-keyed lookups on these lists, this one must tolerate nulls in
+    // settingsList itself.
+    internal static ManagerDefaultSettings? FindManagerDefaultSettingsFor(
+        List<ManagerDefaultSettings> settingsList,
+        ManagerDef def
+    ) => settingsList.Find(s => s != null && s.Def == def);
+
+    private void EnsureManagerSettingsAreCorrect() =>
+        EnsureManagerDefSettingsAreCorrect(
+            _managerSettings,
+            [.. DefDatabase<ManagerDef>.AllDefs.Where(m => m.managerSettingsClass != null)],
+            d => ManagerDefMaker.MakeManagerSettings(d)!
+        );
+
+    private void EnsureManagerDefaultSettingsAreCorrect() =>
+        EnsureManagerDefSettingsAreCorrect(
+            _managerDefaultSettings,
+            [.. DefDatabase<ManagerDef>.AllDefs.Where(m => m.managerDefaultSettingsClass != null)],
+            d => ManagerDefMaker.MakeManagerDefaultSettings(d)!
+        );
+
+    /// <summary>
+    /// Reconciles a list of per-<see cref="ManagerDef"/> settings entries (either
+    /// <see cref="ManagerSettings"/> or <see cref="ManagerDefaultSettings"/>) against the
+    /// currently registered defs (<paramref name="allManagerDefs"/>, those that have a settings
+    /// class): entries whose def no longer exists (or is otherwise invalid) are removed, and
+    /// entries missing for a registered def are created via <paramref name="factory"/>.
+    /// </summary>
+    internal static void EnsureManagerDefSettingsAreCorrect<TSettings>(
+        List<TSettings> settingsList,
+        HashSet<ManagerDef> allManagerDefs,
+        Func<ManagerDef, TSettings> factory
+    )
+        where TSettings : class, IManagerDefOwnedSettings
+    {
+        // remove settings that should no longer be here
+        for (var i = settingsList.Count - 1; i >= 0; i--)
+        {
+            var item = settingsList[i];
             if (item == null)
             {
                 ColonyManagerReduxMod.Instance.LogWarning($"Job settings entry {i} is null");
-                _managerSettings.RemoveAt(i);
+                settingsList.RemoveAt(i);
             }
             else if (item.Def == null)
             {
                 ColonyManagerReduxMod.Instance.LogWarning($"Job settings entry {i}'s Def is null");
-                _managerSettings.RemoveAt(i);
+                settingsList.RemoveAt(i);
             }
             else if (!ShouldKeepManagerSettingsEntry(item.Def, allManagerDefs))
             {
                 ColonyManagerReduxMod.Instance.LogWarning(
                     $"Job settings exist for {item.Def} but no such ManagerDef was found"
                 );
-                _managerSettings.RemoveAt(i);
+                settingsList.RemoveAt(i);
             }
         }
 
         // add any settings that are missing
-        var presentManagerDefs = _managerSettings.Select(s => s.Def).ToHashSet();
+        var presentManagerDefs = settingsList.Select(s => s.Def).ToHashSet();
         foreach (var missingDef in FindMissingManagerDefs(allManagerDefs, presentManagerDefs))
         {
-            ColonyManagerReduxMod.Instance.LogMessage(
+            ColonyManagerReduxMod.Instance.LogVerboseMessage(() =>
                 $"Creating new settings instance for {missingDef} since it was missing"
             );
-            _managerSettings.Add(ManagerDefMaker.MakeManagerSettings(missingDef)!);
+            settingsList.Add(factory(missingDef));
         }
 
-        _managerSettings.SortBy(j => j.Def.order);
+        settingsList.SortBy(s => s.Def.order);
     }
 
     /// <summary>
@@ -1520,9 +2055,216 @@ public class Settings : ModSettings
         where T : ManagerSettings => _managerSettings.Find(s => s.Def == def) as T;
 
     /// <summary>
+    /// Gets the manager default settings for a specific manager definition.
+    /// </summary>
+    /// <typeparam name="T">The type of manager default settings.</typeparam>
+    /// <param name="def">The manager definition.</param>
+    /// <returns>The manager default settings instance, or null if not found.</returns>
+    public T? ManagerDefaultSettingsFor<T>(ManagerDef def)
+        where T : ManagerDefaultSettings => _managerDefaultSettings.Find(s => s.Def == def) as T;
+
+    /// <summary>
+    /// Sets every setting on the Shared tab back to its default value.
+    /// </summary>
+    internal void ResetSharedSettings()
+    {
+        var fresh = new Settings();
+
+        _defaultUpdateIntervalTicks = fresh._defaultUpdateIntervalTicks;
+        _newJobsAreImmediatelyOutdated = fresh._newJobsAreImmediatelyOutdated;
+        _recordHistoricalData = fresh._recordHistoricalData;
+        _newJobsShouldBeResourceLocked = fresh._newJobsShouldBeResourceLocked;
+        _maxDesignationsPerJob = fresh._maxDesignationsPerJob;
+        _jobTimeLimitHours = fresh._jobTimeLimitHours;
+        _showInfoCardButtonsWherePossible = fresh._showInfoCardButtonsWherePossible;
+
+        _defaultTargetCount = fresh._defaultTargetCount;
+        _defaultCountAllOnMap = fresh._defaultCountAllOnMap;
+        _defaultCountInstalledBuildings = fresh._defaultCountInstalledBuildings;
+        _defaultShouldCheckReachable = fresh._defaultShouldCheckReachable;
+        _defaultUsePathBasedDistance = fresh._defaultUsePathBasedDistance;
+
+        _customUpdateIntervalTickList = fresh._customUpdateIntervalTickList;
+        _addCustomUpdateIntervalTicks = fresh._addCustomUpdateIntervalTicks;
+
+        _showNoManagerAlert = fresh._showNoManagerAlert;
+        _showNoTableAlert = fresh._showNoTableAlert;
+        _showNoTableNeededAlert = fresh._showNoTableNeededAlert;
+        _showJobsErroredAlert = fresh._showJobsErroredAlert;
+        _showJobsNotUpdatingAlert = fresh._showJobsNotUpdatingAlert;
+        _daysBeforeShowingAlert = fresh._daysBeforeShowingAlert;
+        _daysBeforeShowingHighAlert = fresh._daysBeforeShowingHighAlert;
+        _daysBeforeShowingCriticalAlert = fresh._daysBeforeShowingCriticalAlert;
+
+        _disabledManagers = fresh._disabledManagers;
+
+        _autoApplyDefaultTemplateOnFirstStation = fresh._autoApplyDefaultTemplateOnFirstStation;
+        _defaultTemplateName = fresh._defaultTemplateName;
+
+#if !v1_5
+        _gravshipJobConflictResolution = fresh._gravshipJobConflictResolution;
+#endif // !v1_5
+
+        TabList = null;
+    }
+
+    /// <summary>
+    /// Sets every setting on the Performance tab back to its default value, removing every
+    /// per-coroutine override.
+    /// </summary>
+    internal void ResetPerformanceSettings()
+    {
+        var fresh = new Settings();
+
+        _operationsPerTick = fresh._operationsPerTick;
+        _ticksBetweenOperations = fresh._ticksBetweenOperations;
+        _showAdvancedPerformanceSettings = fresh._showAdvancedPerformanceSettings;
+        _coroutineOperationsPerTick = fresh._coroutineOperationsPerTick;
+        _coroutineTicksBetweenOperations = fresh._coroutineTicksBetweenOperations;
+    }
+
+    /// <summary>
+    /// Replaces <paramref name="def"/>'s <see cref="ManagerSettings"/> with a newly made one.
+    /// </summary>
+    internal void ResetManagerSettings(ManagerDef def)
+    {
+        var index = _managerSettings.FindIndex(s => s.Def == def);
+        if (index < 0 || ManagerDefMaker.MakeManagerSettings(def) is not { } fresh)
+        {
+            return;
+        }
+
+        if (_currentManagerSettings == _managerSettings[index])
+        {
+            _currentManagerSettings = fresh;
+        }
+        _managerSettings[index] = fresh;
+        TabList = null;
+    }
+
+    /// <summary>
+    /// Replaces <paramref name="def"/>'s <see cref="ManagerDefaultSettings"/> with a newly made
+    /// one.
+    /// </summary>
+    internal void ResetManagerDefaultSettings(ManagerDef def)
+    {
+        var index = _managerDefaultSettings.FindIndex(s => s.Def == def);
+        if (index < 0 || ManagerDefMaker.MakeManagerDefaultSettings(def) is not { } fresh)
+        {
+            return;
+        }
+
+        _managerDefaultSettings[index] = fresh;
+    }
+
+    /// <summary>
+    /// Replaces every job type's <see cref="ManagerDefaultSettings"/> with a newly made one.
+    /// </summary>
+    internal void ResetAllManagerDefaultSettings()
+    {
+        foreach (var def in _managerDefaultSettings.Select(s => s.Def).ToList())
+        {
+            ResetManagerDefaultSettings(def);
+        }
+    }
+
+    /// <summary>
+    /// Sets every setting on every tab back to its default value.
+    /// </summary>
+    internal void ResetAllSettings()
+    {
+        ResetSharedSettings();
+        ResetPerformanceSettings();
+        foreach (var def in _managerSettings.Select(s => s.Def).ToList())
+        {
+            ResetManagerSettings(def);
+        }
+        ResetAllManagerDefaultSettings();
+    }
+
+    private IEnumerable<(string Label, string Confirmation, Action Reset)> ResetButtonsFor(Tab tab)
+    {
+        if (tab == _jobDefaultsTab)
+        {
+            if (_jobDefaultsTab.Selected is { } selected)
+            {
+                var job = selected.LabelCap.Resolve();
+                yield return (
+                    LanguageData.ManagerSettings.Reset.Job.Self(job),
+                    LanguageData.ManagerSettings.Reset.Job.Confirm(job),
+                    () => ResetManagerDefaultSettings(selected)
+                );
+            }
+            yield return (
+                LanguageData.ManagerSettings.Reset.AllJobs.Self,
+                LanguageData.ManagerSettings.Reset.AllJobs.Confirm,
+                ResetAllManagerDefaultSettings
+            );
+            yield break;
+        }
+
+        Action? reset =
+            tab == _sharedManagerSettings ? ResetSharedSettings
+            : tab == _performanceSettings ? ResetPerformanceSettings
+            : tab is ManagerSettings managerSettings
+                ? () => ResetManagerSettings(managerSettings.Def)
+            : null;
+        if (reset != null)
+        {
+            yield return (
+                LanguageData.ManagerSettings.Reset.Tab.Self(tab.Title),
+                LanguageData.ManagerSettings.Reset.Tab.Confirm(tab.Title),
+                reset
+            );
+        }
+    }
+
+    private void DrawResetButtons(Rect rect)
+    {
+        string resetAllLabel = LanguageData.ManagerSettings.Reset.All.Self;
+        if (
+            Widgets.ButtonText(
+                new Rect(rect.x, rect.y, RowButtonWidth(resetAllLabel), rect.height),
+                resetAllLabel
+            )
+        )
+        {
+            ConfirmReset(LanguageData.ManagerSettings.Reset.All.Confirm, ResetAllSettings);
+        }
+
+        var x = rect.xMax;
+        foreach (var (label, confirmation, reset) in ResetButtonsFor(_currentManagerSettings))
+        {
+            var buttonWidth = RowButtonWidth(label);
+            x -= buttonWidth;
+            if (Widgets.ButtonText(new Rect(x, rect.y, buttonWidth, rect.height), label))
+            {
+                ConfirmReset(confirmation, reset);
+            }
+            x -= Margin;
+        }
+    }
+
+    private static void ConfirmReset(string confirmation, Action reset) =>
+        Find.WindowStack.Add(Dialog_MessageBox.CreateConfirmation(confirmation, reset, true));
+
+    /// <summary>
     /// Resets the tab list before opening the settings window.
     /// </summary>
     internal void PreOpen() => TabList = null;
+}
+
+/// <summary>
+/// Implemented by per-<see cref="ManagerDef"/> settings entries (<see cref="ManagerSettings"/>
+/// and <see cref="ManagerDefaultSettings"/>) so their storage/reconciliation logic in
+/// <see cref="Settings"/> can be shared between the two.
+/// </summary>
+internal interface IManagerDefOwnedSettings
+{
+    /// <summary>
+    /// Gets the manager definition this settings entry belongs to.
+    /// </summary>
+    ManagerDef Def { get; }
 }
 
 /// <summary>
@@ -1572,4 +2314,36 @@ public sealed class CoroutineSettingsMethodAttribute : Attribute
     /// Gets or sets whether this coroutine method has a ticks-between-operations setting.
     /// </summary>
     public bool HasTicksBetweenOperationsSetting { get; set; } = true;
+
+    internal bool HasAnySetting => HasOperationsPerTickSetting || HasTicksBetweenOperationsSetting;
 }
+
+#if !v1_5
+/// <summary>
+/// Determines how manager jobs are resolved when a landing gravship's manager database and the
+/// map it's landing on both have manager jobs configured.
+/// </summary>
+public enum GravshipJobConflictResolution
+{
+    /// <summary>
+    /// Ask the player which jobs to keep every time a conflict occurs.
+    /// </summary>
+    AlwaysAsk,
+
+    /// <summary>
+    /// Always keep only the jobs already on the map, discarding the gravship's jobs.
+    /// </summary>
+    KeepLocalJobs,
+
+    /// <summary>
+    /// Always keep only the jobs carried by the gravship, discarding the map's existing jobs.
+    /// </summary>
+    KeepGravshipJobs,
+
+    /// <summary>
+    /// Always keep both the map's existing jobs and the gravship's jobs, importing the gravship's
+    /// jobs alongside the map's without removing anything.
+    /// </summary>
+    MergeJobs,
+}
+#endif // !v1_5

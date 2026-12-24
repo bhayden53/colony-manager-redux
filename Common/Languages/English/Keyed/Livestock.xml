@@ -9,7 +9,9 @@
     <ColonyManagerRedux.Livestock.Culling>culling</ColonyManagerRedux.Livestock.Culling>
     <ColonyManagerRedux.Livestock.CullExcess>Cull excess livestock</ColonyManagerRedux.Livestock.CullExcess>
     <ColonyManagerRedux.Livestock.CullExcess.Tip>Should excess livestock be culled?</ColonyManagerRedux.Livestock.CullExcess.Tip>
+    <!-- group: ColonyManagerRedux.Livestock.CullingStrategy.{strategy: ManagerJob_Livestock.LivestockCullingStrategy} -->
     <ColonyManagerRedux.Livestock.CullingStrategy.None>None</ColonyManagerRedux.Livestock.CullingStrategy.None>
+    <!-- group: ColonyManagerRedux.Livestock.CullingStrategy.{strategy: ManagerJob_Livestock.LivestockCullingStrategy}.Tip -->
     <ColonyManagerRedux.Livestock.CullingStrategy.None.Tip>Don't cull excess animals</ColonyManagerRedux.Livestock.CullingStrategy.None.Tip>
     <ColonyManagerRedux.Livestock.CullingStrategy.Butcher>Butcher</ColonyManagerRedux.Livestock.CullingStrategy.Butcher>
     <ColonyManagerRedux.Livestock.CullingStrategy.Butcher.Tip>Cull excess animals by designating them for slaughter</ColonyManagerRedux.Livestock.CullingStrategy.Butcher.Tip>
@@ -17,6 +19,30 @@
     <ColonyManagerRedux.Livestock.CullingStrategy.Release.Tip>Cull excess animals by designating them for release into the wild</ColonyManagerRedux.Livestock.CullingStrategy.Release.Tip>
     <ColonyManagerRedux.Livestock.CullingStrategy.Sterilize>Sterilize</ColonyManagerRedux.Livestock.CullingStrategy.Sterilize>
     <ColonyManagerRedux.Livestock.CullingStrategy.Sterilize.Tip>Cull excess animals by designating them for sterilization. When this mode is active, animals already sterilized will not count towards culling needs, i.e. the target number changes from "keep how many animals" to "keep how many unsterilized animals".</ColonyManagerRedux.Livestock.CullingStrategy.Sterilize.Tip>
+    <ColonyManagerRedux.Livestock.CullingStrategy.Trade>Trade</ColonyManagerRedux.Livestock.CullingStrategy.Trade>
+    <ColonyManagerRedux.Livestock.CullingStrategy.Trade.Tip>Cull excess animals by marking them for trade. The Trading manager sells marked animals to any trader that buys them, wherever they are on the map, without needing a sell entry for them.</ColonyManagerRedux.Livestock.CullingStrategy.Trade.Tip>
+    <ColonyManagerRedux.Livestock.MarkedForTrade>Marked for trade by the Colony Manager's Livestock job</ColonyManagerRedux.Livestock.MarkedForTrade>
+    <!-- group: ColonyManagerRedux.Livestock.TradeCullingBlocker.{blocker: ManagerJob_Livestock.TradeCullingBlocker} -->
+    <ColonyManagerRedux.Livestock.TradeCullingBlocker.TradingJobSuspended>Not selling: the Trading job is suspended</ColonyManagerRedux.Livestock.TradeCullingBlocker.TradingJobSuspended>
+    <!-- group: ColonyManagerRedux.Livestock.TradeCullingBlocker.{blocker: ManagerJob_Livestock.TradeCullingBlocker}.Tip -->
+    <ColonyManagerRedux.Livestock.TradeCullingBlocker.TradingJobSuspended.Tip>Animals marked for trade aren't sold while this map's Trading job is suspended.</ColonyManagerRedux.Livestock.TradeCullingBlocker.TradingJobSuspended.Tip>
+    <ColonyManagerRedux.Livestock.TradeCullingBlocker.TradingManagerDisabled>Not selling: the Trading manager is disabled</ColonyManagerRedux.Livestock.TradeCullingBlocker.TradingManagerDisabled>
+    <ColonyManagerRedux.Livestock.TradeCullingBlocker.TradingManagerDisabled.Tip>This map has no Trading job to sell animals marked for trade, and none is created while the Trading manager is disabled in the mod settings.</ColonyManagerRedux.Livestock.TradeCullingBlocker.TradingManagerDisabled.Tip>
+    <!-- group: ColonyManagerRedux.Livestock.MeatMode.{mode: ManagerJob_Livestock.LivestockMeatMode} -->
+    <ColonyManagerRedux.Livestock.MeatMode.Off>Ignore stored meat</ColonyManagerRedux.Livestock.MeatMode.Off>
+    <!-- group: ColonyManagerRedux.Livestock.MeatMode.{mode: ManagerJob_Livestock.LivestockMeatMode}.Tip -->
+    <ColonyManagerRedux.Livestock.MeatMode.Off.Tip>Butcher animals above the target counts, however much meat is stored</ColonyManagerRedux.Livestock.MeatMode.Off.Tip>
+    <ColonyManagerRedux.Livestock.MeatMode.OnlyWhenLowOnMeat>Only butcher when low on meat</ColonyManagerRedux.Livestock.MeatMode.OnlyWhenLowOnMeat>
+    <ColonyManagerRedux.Livestock.MeatMode.OnlyWhenLowOnMeat.Tip>Only butcher animals above the target counts while there's less meat than the meat target, and only as many as it takes to reach it. While there's enough meat, the herd can grow past its targets.</ColonyManagerRedux.Livestock.MeatMode.OnlyWhenLowOnMeat.Tip>
+    <ColonyManagerRedux.Livestock.MeatMode.AlsoSlaughterForMeat>Also butcher for meat</ColonyManagerRedux.Livestock.MeatMode.AlsoSlaughterForMeat>
+    <ColonyManagerRedux.Livestock.MeatMode.AlsoSlaughterForMeat.Tip>Butcher animals above the target counts as usual, and while there's less meat than the meat target, also butcher animals below the target counts, down to the minimum counts.</ColonyManagerRedux.Livestock.MeatMode.AlsoSlaughterForMeat.Tip>
+    <!-- params: {0}: storedMeat, {1}: corpseMeat, {2}: designatedMeat, {3}: target -->
+    <ColonyManagerRedux.Livestock.MeatTarget>Meat target: {0} {3} (+{1}+{2} expected)</ColonyManagerRedux.Livestock.MeatTarget>
+    <!-- params: {0}: storedMeat, {1}: corpseMeat, {2}: designatedMeat, {3}: target -->
+    <ColonyManagerRedux.Livestock.MeatTargetTooltip>{0} meat in storage\nButchering for meat while the total is {3}\n{1} expected from corpses of these animals\n{2} expected from these animals marked for slaughter\n\nClick to choose which meat counts.</ColonyManagerRedux.Livestock.MeatTargetTooltip>
+    <ColonyManagerRedux.Livestock.MinimumCounts>Minimum counts</ColonyManagerRedux.Livestock.MinimumCounts>
+    <ColonyManagerRedux.Livestock.MinimumCounts.Tip>Butchering for meat never takes a group below these counts.</ColonyManagerRedux.Livestock.MinimumCounts.Tip>
+    <ColonyManagerRedux.Livestock.DisabledBecauseNotButchering>Only available when culling by butchering.</ColonyManagerRedux.Livestock.DisabledBecauseNotButchering>
     <ColonyManagerRedux.Livestock.WhetherAnimalIsCulledBy>Whether an animal is culled by {0}</ColonyManagerRedux.Livestock.WhetherAnimalIsCulledBy>
     <ColonyManagerRedux.Livestock.AnimalIsCulling>Animal is currently being culled by {0}</ColonyManagerRedux.Livestock.AnimalIsCulling>
     <ColonyManagerRedux.Livestock.AnimalIsCulled>Animal has already been culled by {0} and is not counting towards target</ColonyManagerRedux.Livestock.AnimalIsCulled>
@@ -57,6 +83,20 @@
     <ColonyManagerRedux.Livestock.UnassignTraining.Tip>Unassign other existing training targets for animals that don't match these settings</ColonyManagerRedux.Livestock.UnassignTraining.Tip>
     <ColonyManagerRedux.Livestock.TrainYoung>Train young animals</ColonyManagerRedux.Livestock.TrainYoung>
     <ColonyManagerRedux.Livestock.TrainYoung.Tip>When assigning training to animals, also include juvenile animals</ColonyManagerRedux.Livestock.TrainYoung.Tip>
+    <ColonyManagerRedux.Livestock.LimitTrainedAnimals>Only train this many animals</ColonyManagerRedux.Livestock.LimitTrainedAnimals>
+    <ColonyManagerRedux.Livestock.LimitTrainedAnimals.Tip>Limit training to a set number of animals. Animals that already have (or have finished) one of the training targets count toward the limit and keep their slot; once the limit is reached, no other animals are assigned training.</ColonyManagerRedux.Livestock.LimitTrainedAnimals.Tip>
+    <ColonyManagerRedux.Livestock.TrainingPriority>Train first</ColonyManagerRedux.Livestock.TrainingPriority>
+    <!-- group: ColonyManagerRedux.Livestock.TrainingPriority.{priority: ManagerJob_Livestock.TrainingPriority} as Livestock.TrainingPriority.Of -->
+    <ColonyManagerRedux.Livestock.TrainingPriority.Tip>Which animals to pick first when there's room for more animals to train</ColonyManagerRedux.Livestock.TrainingPriority.Tip>
+    <ColonyManagerRedux.Livestock.TrainingPriority.Oldest>Oldest animals</ColonyManagerRedux.Livestock.TrainingPriority.Oldest>
+    <ColonyManagerRedux.Livestock.TrainingPriority.Youngest>Youngest animals</ColonyManagerRedux.Livestock.TrainingPriority.Youngest>
+    <ColonyManagerRedux.Livestock.PrioritizeNamed>Named first</ColonyManagerRedux.Livestock.PrioritizeNamed>
+    <ColonyManagerRedux.Livestock.PrioritizeNamed.Tip>Pick animals with a real (non-numerical) name before other animals</ColonyManagerRedux.Livestock.PrioritizeNamed.Tip>
+    <ColonyManagerRedux.Livestock.PrioritizeBonded>Bonded first</ColonyManagerRedux.Livestock.PrioritizeBonded>
+    <ColonyManagerRedux.Livestock.PrioritizeBonded.Tip>Pick animals bonded to a colonist before other animals</ColonyManagerRedux.Livestock.PrioritizeBonded.Tip>
+    <ColonyManagerRedux.Livestock.IgnoreNearingEndOfLife>Ignore animals nearing end of life</ColonyManagerRedux.Livestock.IgnoreNearingEndOfLife>
+    <ColonyManagerRedux.Livestock.IgnoreNearingEndOfLife.Tip>Animals that are close to their natural lifespan don't count toward the training limit, freeing up their slot for other animals, and are not picked for new training. Their existing training is left alone.</ColonyManagerRedux.Livestock.IgnoreNearingEndOfLife.Tip>
+    <ColonyManagerRedux.Livestock.EndOfLifeThreshold>Ignore animals older than {0} of their lifespan</ColonyManagerRedux.Livestock.EndOfLifeThreshold>
     <ColonyManagerRedux.Livestock.SendToCullingArea>Restrict animals marked for culling</ColonyManagerRedux.Livestock.SendToCullingArea>
     <ColonyManagerRedux.Livestock.SendToCullingArea.Tip>Restrict animals designated for culling to a specific area</ColonyManagerRedux.Livestock.SendToCullingArea.Tip>
     <ColonyManagerRedux.Livestock.SendToMilkingArea>Restrict animals ready to be milked</ColonyManagerRedux.Livestock.SendToMilkingArea>
@@ -72,6 +112,7 @@
     <ColonyManagerRedux.Livestock.TrainingHeader>Training</ColonyManagerRedux.Livestock.TrainingHeader>
     <ColonyManagerRedux.Livestock.CullingHeader>Culling</ColonyManagerRedux.Livestock.CullingHeader>
     <ColonyManagerRedux.Livestock.CullingExceptionsHeader>Culling exceptions</ColonyManagerRedux.Livestock.CullingExceptionsHeader>
+    <ColonyManagerRedux.Livestock.MeatTargetHeader>Meat</ColonyManagerRedux.Livestock.MeatTargetHeader>
     <ColonyManagerRedux.Livestock.TamingHeader>Taming</ColonyManagerRedux.Livestock.TamingHeader>
     <ColonyManagerRedux.Livestock.AnimalIsDesignatedFor>The animal is designated for {0}</ColonyManagerRedux.Livestock.AnimalIsDesignatedFor>
     <ColonyManagerRedux.Livestock.Tame>tame</ColonyManagerRedux.Livestock.Tame>
@@ -105,6 +146,7 @@
     <ColonyManagerRedux.Livestock.MasterUnavailable>Unavailable</ColonyManagerRedux.Livestock.MasterUnavailable>
     <!-- 0; pawn name, 1; skill level -->
     <!-- MasterMode enum -->
+    <!-- group: ColonyManagerRedux.Livestock.MasterMode.{mode: MasterMode except Specific} -->
     <ColonyManagerRedux.Livestock.MasterMode.Manual>Manual</ColonyManagerRedux.Livestock.MasterMode.Manual>
     <ColonyManagerRedux.Livestock.MasterMode.Hunters>Hunters</ColonyManagerRedux.Livestock.MasterMode.Hunters>
     <ColonyManagerRedux.Livestock.MasterMode.Trainers>Trainers</ColonyManagerRedux.Livestock.MasterMode.Trainers>
@@ -128,10 +170,16 @@
     <ColonyManagerRedux.Livestock.AnimalGenetics.OverrideCulling>Culling</ColonyManagerRedux.Livestock.AnimalGenetics.OverrideCulling>
     <ColonyManagerRedux.Livestock.AnimalGenetics.OverrideCullingTip>Instead of the usual way an animal is selected for culling by Colony Manager, use Animal Genetics parameters to select an animal for culling. The animals will be chosen in the order of fitting the desired genetic bias the least.</ColonyManagerRedux.Livestock.AnimalGenetics.OverrideCullingTip>
     <ColonyManagerRedux.Livestock.AnimalGenetics.GeneBias>Animal Genetics gene bias</ColonyManagerRedux.Livestock.AnimalGenetics.GeneBias>
+    <ColonyManagerRedux.Livestock.AnimalGenetics.ResetGeneBias>Reset to equal weights</ColonyManagerRedux.Livestock.AnimalGenetics.ResetGeneBias>
     <!-- Settings -->
     <ColonyManagerRedux.Livestock.ManagerSettings.DefaultTargetCountsHeader>Default target counts</ColonyManagerRedux.Livestock.ManagerSettings.DefaultTargetCountsHeader>
     <ColonyManagerRedux.Livestock.ManagerSettings.DefaultTamingHeader>Default taming</ColonyManagerRedux.Livestock.ManagerSettings.DefaultTamingHeader>
     <ColonyManagerRedux.Livestock.ManagerSettings.DefaultCullingHeader>Default culling</ColonyManagerRedux.Livestock.ManagerSettings.DefaultCullingHeader>
+    <ColonyManagerRedux.Livestock.ManagerSettings.DefaultMeatHeader>Default meat</ColonyManagerRedux.Livestock.ManagerSettings.DefaultMeatHeader>
+    <ColonyManagerRedux.Livestock.ManagerSettings.OverrideMeatTarget>Set the meat target</ColonyManagerRedux.Livestock.ManagerSettings.OverrideMeatTarget>
+    <ColonyManagerRedux.Livestock.ManagerSettings.OverrideMeatTarget.Tip>Start new jobs with the meat target below. Otherwise they start with the default threshold target from the general settings.</ColonyManagerRedux.Livestock.ManagerSettings.OverrideMeatTarget.Tip>
+    <!-- params: {0}: target -->
+    <ColonyManagerRedux.Livestock.ManagerSettings.DefaultMeatTarget>Meat target: &lt; {0}</ColonyManagerRedux.Livestock.ManagerSettings.DefaultMeatTarget>
     <ColonyManagerRedux.Livestock.ManagerSettings.DefaultCullingExceptionsHeader>Default culling exceptions</ColonyManagerRedux.Livestock.ManagerSettings.DefaultCullingExceptionsHeader>
     <ColonyManagerRedux.Livestock.ManagerSettings.DefaultTrainingHeader>Default training</ColonyManagerRedux.Livestock.ManagerSettings.DefaultTrainingHeader>
     <ColonyManagerRedux.Livestock.ManagerSettings.DefaultFollowHeader>Default following</ColonyManagerRedux.Livestock.ManagerSettings.DefaultFollowHeader>
@@ -146,6 +194,8 @@
     <ColonyManagerRedux.Livestock.Logs.Drafted>drafted</ColonyManagerRedux.Livestock.Logs.Drafted>
     <ColonyManagerRedux.Livestock.Logs.FieldWork>field work</ColonyManagerRedux.Livestock.Logs.FieldWork>
     <ColonyManagerRedux.Livestock.Logs.CurrentCountCulling>Checking if we should {0} any {1} {2}: count / target is {3} / {4} with {5} already being marked for {6}, leaving us with {7}</ColonyManagerRedux.Livestock.Logs.CurrentCountCulling>
+    <!-- params: {0}: storedMeat, {1}: corpseMeat, {2}: designatedMeat, {3}: target -->
+    <ColonyManagerRedux.Livestock.Logs.MeatCount>Counting meat: {0} in storage, {1} expected from corpses and {2} expected from animals already marked for slaughter; butchering for meat while the total is {3}</ColonyManagerRedux.Livestock.Logs.MeatCount>
     <ColonyManagerRedux.Livestock.Logs.Slaughter>butcher</ColonyManagerRedux.Livestock.Logs.Slaughter>
     <ColonyManagerRedux.Livestock.Logs.Slaughter.Action>slaughter</ColonyManagerRedux.Livestock.Logs.Slaughter.Action>
     <ColonyManagerRedux.Livestock.Logs.ReleaseAnimalToWild>release</ColonyManagerRedux.Livestock.Logs.ReleaseAnimalToWild>
@@ -153,8 +203,14 @@
     <ColonyManagerRedux.Livestock.Logs.Sterilize>sterilize</ColonyManagerRedux.Livestock.Logs.Sterilize>
     <ColonyManagerRedux.Livestock.Logs.Sterilize.Action>sterilization</ColonyManagerRedux.Livestock.Logs.Sterilize.Action>
     <ColonyManagerRedux.Livestock.Logs.Sterilize.Culled>sterilization</ColonyManagerRedux.Livestock.Logs.Sterilize.Culled>
+    <ColonyManagerRedux.Livestock.Logs.Trade>trade away</ColonyManagerRedux.Livestock.Logs.Trade>
+    <ColonyManagerRedux.Livestock.Logs.Trade.Action>trade</ColonyManagerRedux.Livestock.Logs.Trade.Action>
     <ColonyManagerRedux.Livestock.Logs.AddDesignation>Added new {0} designation for {1} {2}, bringing expected count / target to {3} / {4}</ColonyManagerRedux.Livestock.Logs.AddDesignation>
     <ColonyManagerRedux.Livestock.Logs.RemoveDesignation>Removed excess {0} designation for {1} {2}, bringing expected count / target to {3} / {4}</ColonyManagerRedux.Livestock.Logs.RemoveDesignation>
+    <!-- params: {0}: action, {1}: animal -->
+    <ColonyManagerRedux.Livestock.Logs.RemoveOutdatedDesignation>Removed {0} designation for {1}, because the job's culling strategy was changed</ColonyManagerRedux.Livestock.Logs.RemoveOutdatedDesignation>
+    <!-- params: {0}: action, {1}: animal -->
+    <ColonyManagerRedux.Livestock.Logs.RemoveOutdatedTamingDesignation>Removed {0} designation for {1}, because the job no longer tames animals</ColonyManagerRedux.Livestock.Logs.RemoveOutdatedTamingDesignation>
     <ColonyManagerRedux.Livestock.Logs.AddTraining>Set {1} to train {0}</ColonyManagerRedux.Livestock.Logs.AddTraining>
     <ColonyManagerRedux.Livestock.Logs.RemoveTraining>Set {1} to no longer train {0}</ColonyManagerRedux.Livestock.Logs.RemoveTraining>
     <ColonyManagerRedux.Livestock.Logs.AssigningToArea>Assigning {0} to area {1}</ColonyManagerRedux.Livestock.Logs.AssigningToArea>

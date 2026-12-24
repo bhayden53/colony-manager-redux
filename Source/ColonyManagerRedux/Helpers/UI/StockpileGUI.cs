@@ -1,9 +1,10 @@
 ﻿// StockpileGUI.cs
 // Copyright Karel Kroeze, 2018-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2025 Alexander Krivács Schrøder
 
 using System.Diagnostics.CodeAnalysis;
 using ilyvion.Laboratory.Extensions;
+using ilyvion.Laboratory.UI;
 using Verse.Sound;
 
 namespace ColonyManagerRedux;
@@ -19,9 +20,13 @@ public static class StockpileGUI
     /// </summary>
     public const int StockPilesPerRow = 2;
 
-    private static List<Texture2D>? textures;
+    private const int MaxRowsWithoutScroll = 3;
 
-    private static Vector2 _scrollPosition;
+    private static List<Texture2D>? textures;
+    private static readonly List<Color> _textureColors = [];
+    private static readonly List<Color> _tmpColors = [];
+
+    private static readonly ScrollViewStatus _scrollViewStatus = new();
     private static readonly List<Zone_Stockpile> _tmpStockpiles = [];
 
     /// <summary>
@@ -39,10 +44,7 @@ public static class StockpileGUI
         Map map
     )
     {
-        if (map == null)
-        {
-            throw new ArgumentNullException(nameof(map));
-        }
+        ArgumentNullException.ThrowIfNull(map);
 
         // get all stockpiles
         _tmpStockpiles.AddRange(map.zoneManager.AllZones.OfType<Zone_Stockpile>());
@@ -50,13 +52,18 @@ public static class StockpileGUI
 
         // count + 1 for all stockpiles
         var stockPileCount = _tmpStockpiles.Count + 1;
-        var rowCount = (int)Math.Ceiling((double)stockPileCount / StockPilesPerRow);
-        var needsScrollbars = rowCount > 3;
-        var viewWidth = needsScrollbars ? width - 16f : width;
-        var widthPerCell = viewWidth / StockPilesPerRow;
-
+        var (rowCount, needsScrollbars) = ComputeGrid(
+            stockPileCount,
+            StockPilesPerRow,
+            MaxRowsWithoutScroll
+        );
         // create colour swatch
-        if (textures == null || textures.Count != stockPileCount - 1)
+        _tmpColors.Clear();
+        foreach (var stockpile in _tmpStockpiles)
+        {
+            _tmpColors.Add(stockpile.color);
+        }
+        if (textures == null || ShouldRebuildTextures(_textureColors, _tmpColors))
         {
             CreateTextures(_tmpStockpiles);
         }
@@ -66,48 +73,124 @@ public static class StockpileGUI
         Text.WordWrap = false;
         Text.Font = GameFont.Tiny;
 
-        Widgets.BeginScrollView(
-            new Rect(position.x, position.y, width, 3 * Constants.ListEntryHeight),
-            ref _scrollPosition,
-            new Rect(position.x, position.y, viewWidth, rowCount * Constants.ListEntryHeight),
-            needsScrollbars
-        );
-
-        for (var j = 0; j < stockPileCount; j++)
+        var outerHeight = OuterHeight(rowCount, MaxRowsWithoutScroll, Constants.ListEntryHeight);
+        using (
+            var scrollView = GUIScope.ScrollView(
+                new Rect(position.x, position.y, width, outerHeight),
+                _scrollViewStatus,
+                needsScrollbars
+            )
+        )
         {
-            if (j == 0)
-            {
-                var nullAreaRect = new Rect(
-                    position.x,
-                    position.y,
-                    widthPerCell,
-                    Constants.ListEntryHeight
-                );
-                DoZoneSelector(nullAreaRect, ref activeStockpile, null, BaseContent.GreyTex);
-            }
-            else
-            {
-                var stockpileRect = new Rect(
-                    position.x + (j % StockPilesPerRow * widthPerCell),
-                    position.y + (j / StockPilesPerRow * Constants.ListEntryHeight),
-                    widthPerCell,
-                    Constants.ListEntryHeight
-                );
-                DoZoneSelector(
-                    stockpileRect,
-                    ref activeStockpile,
-                    _tmpStockpiles[j - 1],
-                    textures[j - 1]
-                );
-            }
-        }
+            var widthPerCell = scrollView.ViewRect.width / StockPilesPerRow;
 
-        Widgets.EndScrollView();
+            for (var j = 0; j < stockPileCount; j++)
+            {
+                if (j == 0)
+                {
+                    var nullAreaRect = new Rect(0f, 0f, widthPerCell, Constants.ListEntryHeight);
+                    DoZoneSelector(nullAreaRect, ref activeStockpile, null, BaseContent.GreyTex);
+                }
+                else
+                {
+                    var origin = CellOrigin(
+                        j,
+                        StockPilesPerRow,
+                        widthPerCell,
+                        Constants.ListEntryHeight
+                    );
+                    var stockpileRect = new Rect(
+                        origin.x,
+                        origin.y,
+                        widthPerCell,
+                        Constants.ListEntryHeight
+                    );
+                    DoZoneSelector(
+                        stockpileRect,
+                        ref activeStockpile,
+                        _tmpStockpiles[j - 1],
+                        textures[j - 1]
+                    );
+                }
+            }
+
+            scrollView.Height = rowCount * Constants.ListEntryHeight;
+        }
 
         Text.WordWrap = true;
         Text.Font = GameFont.Small;
 
-        return rowCount * Constants.ListEntryHeight;
+        return outerHeight;
+    }
+
+    /// <summary>
+    /// The height <see cref="DoStockpileSelectors"/> draws for the stockpiles on
+    /// <paramref name="map"/>.
+    /// </summary>
+    /// <param name="map">The map containing the stockpiles.</param>
+    /// <returns>The height of the selector area.</returns>
+    public static float SelectorsHeight(Map map)
+    {
+        ArgumentNullException.ThrowIfNull(map);
+
+        var (rowCount, _) = ComputeGrid(
+            map.zoneManager.AllZones.OfType<Zone_Stockpile>().Count() + 1,
+            StockPilesPerRow,
+            MaxRowsWithoutScroll
+        );
+        return OuterHeight(rowCount, MaxRowsWithoutScroll, Constants.ListEntryHeight);
+    }
+
+    /// <summary>
+    /// The height of the selector area for <paramref name="rows"/> rows: all of them, up to
+    /// <paramref name="maxRowsWithoutScroll"/>, past which the rest scroll.
+    /// </summary>
+    internal static float OuterHeight(int rows, int maxRowsWithoutScroll, float rowHeight) =>
+        Math.Min(rows, maxRowsWithoutScroll) * rowHeight;
+
+    /// <summary>
+    /// The number of rows needed to lay out <paramref name="itemCount"/> cells
+    /// <paramref name="perRow"/> to a row, and whether that exceeds
+    /// <paramref name="maxRowsWithoutScroll"/>.
+    /// </summary>
+    internal static (int rows, bool needsScroll) ComputeGrid(
+        int itemCount,
+        int perRow,
+        int maxRowsWithoutScroll
+    )
+    {
+        var rows = (int)Math.Ceiling((double)itemCount / perRow);
+        return (rows, rows > maxRowsWithoutScroll);
+    }
+
+    /// <summary>
+    /// The top-left corner of cell <paramref name="index"/> in a grid of
+    /// <paramref name="perRow"/> cells per row.
+    /// </summary>
+    internal static Vector2 CellOrigin(int index, int perRow, float cellWidth, float rowHeight) =>
+        new(index % perRow * cellWidth, index / perRow * rowHeight);
+
+    /// <summary>
+    /// Whether the cached swatch colours no longer match the current stockpiles' colours, in count
+    /// or in order.
+    /// </summary>
+    internal static bool ShouldRebuildTextures(
+        IReadOnlyList<Color> cached,
+        IReadOnlyList<Color> current
+    )
+    {
+        if (cached.Count != current.Count)
+        {
+            return true;
+        }
+        for (var i = 0; i < current.Count; i++)
+        {
+            if (cached[i] != current[i])
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static bool addedPostDrawSelectionOverlaysAction;
@@ -117,11 +200,14 @@ public static class StockpileGUI
 
     private static void PostDrawSelectionOverlays()
     {
-        if (mouseOverZone != null && !Find.Selector.IsSelected(mouseOverZone))
+        if (ShouldDrawMouseOverZone(mouseOverZone))
         {
-            GenDraw.DrawFieldEdges(mouseOverZone.Cells, MouseOverColor);
+            GenDraw.DrawFieldEdges(mouseOverZone!.Cells, MouseOverColor);
         }
     }
+
+    internal static bool ShouldDrawMouseOverZone(Zone? zone) =>
+        zone != null && !Find.Selector.IsSelected(zone);
 
     [MemberNotNull(nameof(textures))]
     private static void CreateTextures(List<Zone_Stockpile> zones)
@@ -140,9 +226,11 @@ public static class StockpileGUI
             textures = [];
         }
 
+        _textureColors.Clear();
         foreach (var zone in zones)
         {
             textures.Add(SolidColorMaterials.NewSolidColorTexture(zone.color));
+            _textureColors.Add(zone.color);
         }
     }
 
@@ -165,7 +253,7 @@ public static class StockpileGUI
         rect = rect.ContractedBy(1f);
         GUI.DrawTexture(rect, tex);
         Text.Anchor = TextAnchor.MiddleLeft;
-        var label = zone?.label ?? "ColonyManagerRedux.AnyStockpile".Translate();
+        var label = zone?.label ?? LanguageData.AnyStockpile;
         var innerRect = rect;
         innerRect.xMin += 4f;
         innerRect.xMax -= 4f;

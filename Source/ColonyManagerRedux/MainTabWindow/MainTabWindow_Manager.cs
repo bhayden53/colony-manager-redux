@@ -1,7 +1,9 @@
 ﻿// MainTabWindow_Manager.cs
 // Copyright Karel Kroeze, 2018-2020
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 using System.Diagnostics.CodeAnalysis;
+using ilyvion.Laboratory.UI;
 using static ColonyManagerRedux.Constants;
 
 namespace ColonyManagerRedux;
@@ -31,6 +33,9 @@ public sealed class MainTabWindow_Manager : MainTabWindow
         get => field ??= DefaultTab;
         set;
     }
+
+    // The tab the learning helper was last told about; null until the opened window has drawn one.
+    private ManagerTab? _shownTab;
 
     [AllowNull]
     private List<ManagerTab> ManagerTabsLeft
@@ -72,9 +77,25 @@ public sealed class MainTabWindow_Manager : MainTabWindow
     }
 
     /// <summary>
-    /// Gets the default manager tab for the current map.
+    /// Gets the default manager tab for the current map: the first tab that is shown and enabled,
+    /// or the first tab if there is no such tab.
     /// </summary>
-    public static ManagerTab DefaultTab => Manager.For(Find.CurrentMap).Tabs[0];
+    public static ManagerTab DefaultTab
+    {
+        get
+        {
+            var tabs = Manager.For(Find.CurrentMap).Tabs;
+            return FirstAvailableTab(tabs) ?? tabs[0];
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="tab"/> can be opened: it is shown and enabled.
+    /// </summary>
+    internal static bool IsAvailable(ManagerTab tab) => tab.Show && tab.Enabled;
+
+    private static ManagerTab? FirstAvailableTab(IEnumerable<ManagerTab> tabs) =>
+        tabs.FirstOrDefault(IsAvailable);
 
     /// <summary>
     /// Navigates to the specified manager tab, optionally selecting a job.
@@ -83,10 +104,7 @@ public sealed class MainTabWindow_Manager : MainTabWindow
     /// <param name="job">The job to select, if any.</param>
     public static void GoTo(ManagerTab tab, ManagerJob? job = null)
     {
-        if (tab == null)
-        {
-            throw new ArgumentNullException(nameof(tab));
-        }
+        ArgumentNullException.ThrowIfNull(tab);
         // call pre/post open/close methods
         var old = CurrentTab;
         old.PreClose();
@@ -167,40 +185,16 @@ public sealed class MainTabWindow_Manager : MainTabWindow
         });
 
         // left icons (overview and logs from our end)
-        GUI.BeginGroup(leftIcons);
-        var cur = new Vector2(0f, 0f);
-        foreach (var tab in ManagerTabsLeft)
-        {
-            var iconRect = new Rect(cur.x, cur.y, LargeIconSize, LargeIconSize);
-            DrawTabIcon(iconRect, tab);
-            cur.x += LargeIconSize + outerMargin;
-        }
-
-        GUI.EndGroup();
+        DrawTabIcons(leftIcons, ManagerTabsLeft, 0f, outerMargin);
+        UIHighlighter.HighlightOpportunity(leftIcons, ManagerHighlightTags.LeftTabs);
 
         // right icons (import/export from our end)
-        GUI.BeginGroup(rightIcons);
-        cur = new Vector2(0f, 0f);
-        foreach (var tab in ManagerTabsRight)
-        {
-            var iconRect = new Rect(cur.x, cur.y, LargeIconSize, LargeIconSize);
-            DrawTabIcon(iconRect, tab);
-            cur.x += LargeIconSize + outerMargin;
-        }
-
-        GUI.EndGroup();
+        DrawTabIcons(rightIcons, ManagerTabsRight, 0f, outerMargin);
+        UIHighlighter.HighlightOpportunity(rightIcons, ManagerHighlightTags.RightTabs);
 
         // middle icons (the bulk of icons)
-        GUI.BeginGroup(middleIcons);
-        cur = new Vector2(middleMargin, 0f);
-        foreach (var tab in ManagerTabsMiddle)
-        {
-            var iconRect = new Rect(cur.x, cur.y, LargeIconSize, LargeIconSize);
-            DrawTabIcon(iconRect, tab);
-            cur.x += LargeIconSize + middleMargin;
-        }
-
-        GUI.EndGroup();
+        DrawTabIcons(middleIcons, ManagerTabsMiddle, middleMargin, middleMargin);
+        UIHighlighter.HighlightOpportunity(middleIcons, ManagerHighlightTags.MiddleTabs);
 
         // delegate actual content to the specific manager tab.
         var contentCanvas = new Rect(
@@ -209,12 +203,62 @@ public sealed class MainTabWindow_Manager : MainTabWindow
             inRect.width,
             inRect.height - LargeIconSize - Margin
         );
+        if (!IsAvailable(CurrentTab) && FirstAvailableTab(Manager.Tabs) is { } availableTab)
+        {
+            GoTo(availableTab);
+        }
+
         GUI.BeginGroup(contentCanvas);
-        CurrentTab.RenderTab(contentCanvas.AtZero());
+        if (IsAvailable(CurrentTab))
+        {
+            NotifyTabShown(CurrentTab);
+            CurrentTab.RenderTab(contentCanvas.AtZero());
+        }
+        else
+        {
+            using var _a = GUIScope.TextAnchor(TextAnchor.MiddleCenter);
+            using var _c = GUIScope.Color(Color.grey);
+            Widgets.Label(contentCanvas.AtZero(), LanguageData.Common.NoTabsAvailable);
+        }
         GUI.EndGroup();
 
         // for some stupid reason, we sometimes get left a bad anchor
         Text.Anchor = TextAnchor.UpperLeft;
+    }
+
+    /// <summary>
+    /// Lets the learning helper know when <paramref name="tab"/> wasn't the tab shown so far.
+    /// </summary>
+    internal void NotifyTabShown(ManagerTab tab)
+    {
+        if (tab == _shownTab)
+        {
+            return;
+        }
+
+        ManagerLessons.Notify_TabShown(tab, switched: _shownTab != null);
+        _shownTab = tab;
+    }
+
+    private static void DrawTabIcons(Rect rect, List<ManagerTab> tabs, float startX, float margin)
+    {
+        GUI.BeginGroup(rect);
+        var x = startX;
+        foreach (var tab in tabs)
+        {
+            var iconRect = new Rect(x, 0f, LargeIconSize, LargeIconSize);
+            DrawTabIcon(iconRect, tab);
+            if (tab != CurrentTab)
+            {
+                UIHighlighter.HighlightOpportunity(
+                    iconRect,
+                    ManagerHighlightTags.TabNotCurrent(tab.Def)
+                );
+            }
+            x += LargeIconSize + margin;
+        }
+
+        GUI.EndGroup();
     }
 
     /// <summary>
@@ -224,10 +268,7 @@ public sealed class MainTabWindow_Manager : MainTabWindow
     /// <param name="tab">The manager tab to draw.</param>
     public static void DrawTabIcon(Rect rect, ManagerTab tab)
     {
-        if (tab == null)
-        {
-            throw new ArgumentNullException(nameof(tab));
-        }
+        ArgumentNullException.ThrowIfNull(tab);
 
         if (tab.Enabled)
         {
@@ -251,9 +292,7 @@ public sealed class MainTabWindow_Manager : MainTabWindow
             GUI.color = Color.white;
             TooltipHandler.TipRegion(
                 rect,
-                tab.Label
-                    + " "
-                    + "ColonyManagerRedux.Common.TabDisabledBecause".Translate(tab.DisabledReason)
+                tab.Label + " " + LanguageData.Common.TabDisabledBecause(tab.DisabledReason)
             );
         }
     }
@@ -270,6 +309,7 @@ public sealed class MainTabWindow_Manager : MainTabWindow
     {
         base.PostOpen();
         CurrentTab.PostOpen();
+        ManagerLessons.Notify_WindowOpened();
     }
 
     /// <inheritdoc/>
@@ -289,9 +329,10 @@ public sealed class MainTabWindow_Manager : MainTabWindow
         ManagerTabsLeft = null;
         ManagerTabsMiddle = null;
         ManagerTabsRight = null;
+        _shownTab = null;
 
-        // make sure the currently open tab is for this map
-        if (CurrentTab.Manager.map != Find.CurrentMap)
+        // make sure the currently open tab is for this map and can be opened
+        if (CurrentTab.Manager.map != Find.CurrentMap || !IsAvailable(CurrentTab))
         {
             CurrentTab = DefaultTab;
         }

@@ -1,5 +1,5 @@
 // ManagerDefMaker.cs
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 namespace ColonyManagerRedux;
 
@@ -14,10 +14,14 @@ internal static class ManagerDefMaker
 
         try
         {
-            var job = (ManagerJob)Activator.CreateInstance(def.managerJobClass, [manager, .. args]);
+            var job = ActivatorUtility.CreateInstance<ManagerJob>(
+                def.managerJobClass,
+                [manager, .. args]
+            );
             job._def = def;
             job.Initialize();
             job.PostMake();
+            job.PostMakeComps();
             return job;
         }
         catch (Exception err)
@@ -34,7 +38,7 @@ internal static class ManagerDefMaker
     {
         try
         {
-            var tab = (ManagerTab)Activator.CreateInstance(def.managerTabClass, manager);
+            var tab = ActivatorUtility.CreateInstance<ManagerTab>(def.managerTabClass, manager);
             tab.Def = def;
             tab.PostMakeInt();
             return tab;
@@ -56,10 +60,26 @@ internal static class ManagerDefMaker
             return null;
         }
 
-        var settings = (ManagerSettings)Activator.CreateInstance(def.managerSettingsClass);
+        var settings = ActivatorUtility.CreateInstance<ManagerSettings>(def.managerSettingsClass);
         settings.Def = def;
         settings.PostMake();
         return settings;
+    }
+
+    public static ManagerDefaultSettings? MakeManagerDefaultSettings(ManagerDef def)
+    {
+        if (def.managerDefaultSettingsClass == null)
+        {
+            return null;
+        }
+
+        var defaultSettings = ActivatorUtility.CreateInstance<ManagerDefaultSettings>(
+            def.managerDefaultSettingsClass
+        );
+        defaultSettings.Def = def;
+        defaultSettings.EnsureCompDefaultSettings();
+        defaultSettings.PostMake();
+        return defaultSettings;
     }
 }
 

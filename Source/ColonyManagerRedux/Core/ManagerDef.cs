@@ -1,5 +1,5 @@
 // ManagerDef.cs
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 namespace ColonyManagerRedux;
 
@@ -19,7 +19,8 @@ public class ManagerDef : Def
     public Type? managerJobClass;
 
     /// <summary>
-    /// The type of the manager tab class.
+    /// The type of the manager tab class. Required: must be a non-abstract subclass of
+    /// <see cref="ManagerTab"/> that no other <see cref="ManagerDef"/> uses.
     /// </summary>
     public Type managerTabClass = typeof(ManagerTab);
 
@@ -27,6 +28,12 @@ public class ManagerDef : Def
     /// The type of the manager settings class.
     /// </summary>
     public Type? managerSettingsClass;
+
+    /// <summary>
+    /// The type of the manager default settings class, responsible for rendering this manager's
+    /// default job settings in the Job Defaults tab.
+    /// </summary>
+    public Type? managerDefaultSettingsClass;
 
     /// <summary>
     /// The list of job component properties for this manager.
@@ -55,6 +62,18 @@ public class ManagerDef : Def
     [NoTranslate]
     public string iconPath = "UI/Icons/CMR_Hammer";
 
+    /// <summary>
+    /// The learning helper lesson about this manager's tab, shown when the player opens the tab
+    /// until they know it.
+    /// </summary>
+    public ConceptDef? managerTabConceptDef;
+
+    /// <summary>
+    /// How important <see cref="managerTabConceptDef"/> is. The learning helper holds back
+    /// <see cref="OpportunityType.GoodToKnow"/> lessons while it already shows several others.
+    /// </summary>
+    public OpportunityType managerTabConceptOpportunityType = OpportunityType.GoodToKnow;
+
     /// <inheritdoc/>
     public override void PostLoad()
     {
@@ -79,7 +98,18 @@ public class ManagerDef : Def
             var item in ValidateManagerDefTypes(
                 managerJobClass,
                 managerTabClass,
-                managerSettingsClass
+                managerSettingsClass,
+                managerDefaultSettingsClass
+            )
+        )
+        {
+            yield return item;
+        }
+
+        foreach (
+            var item in ValidateUniqueManagerTabClass(
+                this,
+                DefDatabase<ManagerDef>.AllDefsListForReading
             )
         )
         {
@@ -104,20 +134,29 @@ public class ManagerDef : Def
     }
 
     /// <summary>
-    /// Validates that <paramref name="managerJobClass"/>, <paramref name="managerTabClass"/>, and
-    /// <paramref name="managerSettingsClass"/> are null (where allowed) or assignable to the
-    /// expected base types, yielding a config-error string for each violation. Kept separate from
+    /// Validates that <paramref name="managerJobClass"/>, <paramref name="managerTabClass"/>,
+    /// <paramref name="managerSettingsClass"/> and <paramref name="managerDefaultSettingsClass"/>
+    /// are null (where allowed) or non-abstract subclasses of the expected base types, yielding a
+    /// config-error string for each violation. Kept separate from
     /// <see cref="ConfigErrors"/> so this is unit-testable without a live <see cref="Def"/>.
     /// </summary>
     internal static IEnumerable<string> ValidateManagerDefTypes(
         Type? managerJobClass,
         Type? managerTabClass,
-        Type? managerSettingsClass
+        Type? managerSettingsClass,
+        Type? managerDefaultSettingsClass = null
     )
     {
-        if (managerJobClass != null && !typeof(ManagerJob).IsAssignableFrom(managerJobClass))
+        if (managerJobClass != null)
         {
-            yield return $"{nameof(managerJobClass)} is not {nameof(ManagerJob)} or a subclass thereof";
+            if (!typeof(ManagerJob).IsAssignableFrom(managerJobClass))
+            {
+                yield return $"{nameof(managerJobClass)} is not a subclass of {nameof(ManagerJob)}";
+            }
+            else if (managerJobClass.IsAbstract)
+            {
+                yield return $"{nameof(managerJobClass)} {managerJobClass} is abstract";
+            }
         }
 
         if (managerTabClass == null)
@@ -126,15 +165,63 @@ public class ManagerDef : Def
         }
         else if (!typeof(ManagerTab).IsAssignableFrom(managerTabClass))
         {
-            yield return $"{nameof(managerTabClass)} is not {nameof(ManagerTab)} or a subclass thereof";
+            yield return $"{nameof(managerTabClass)} is not a subclass of {nameof(ManagerTab)}";
+        }
+        else if (managerTabClass.IsAbstract)
+        {
+            yield return $"{nameof(managerTabClass)} {managerTabClass} is abstract; set it to "
+                + $"a non-abstract subclass of {nameof(ManagerTab)}";
         }
 
-        if (
-            managerSettingsClass != null
-            && !typeof(ManagerSettings).IsAssignableFrom(managerSettingsClass)
-        )
+        if (managerSettingsClass != null)
         {
-            yield return $"{nameof(managerSettingsClass)} is not a subclass of {nameof(ManagerSettings)}";
+            if (!typeof(ManagerSettings).IsAssignableFrom(managerSettingsClass))
+            {
+                yield return $"{nameof(managerSettingsClass)} is not a subclass of {nameof(ManagerSettings)}";
+            }
+            else if (managerSettingsClass.IsAbstract)
+            {
+                yield return $"{nameof(managerSettingsClass)} {managerSettingsClass} is abstract";
+            }
+        }
+
+        if (managerDefaultSettingsClass != null)
+        {
+            if (!typeof(ManagerDefaultSettings).IsAssignableFrom(managerDefaultSettingsClass))
+            {
+                yield return $"{nameof(managerDefaultSettingsClass)} is not a subclass of {nameof(ManagerDefaultSettings)}";
+            }
+            else if (managerDefaultSettingsClass.IsAbstract)
+            {
+                yield return $"{nameof(managerDefaultSettingsClass)} {managerDefaultSettingsClass} is abstract";
+            }
+        }
+    }
+
+    /// <summary>
+    /// Yields a config error if any def in <paramref name="allDefs"/> other than
+    /// <paramref name="def"/> uses the same <see cref="managerTabClass"/>, since a manager holds
+    /// one tab per tab class and looks tabs up by their type.
+    /// </summary>
+    internal static IEnumerable<string> ValidateUniqueManagerTabClass(
+        ManagerDef def,
+        IEnumerable<ManagerDef> allDefs
+    )
+    {
+        if (def.managerTabClass == null)
+        {
+            yield break;
+        }
+
+        var sharingDefs = allDefs
+            .Where(other => other != def && other.managerTabClass == def.managerTabClass)
+            .Select(other => other.defName)
+            .ToList();
+        if (sharingDefs.Count > 0)
+        {
+            yield return $"{nameof(managerTabClass)} {def.managerTabClass} is also used by "
+                + $"{string.Join(", ", sharingDefs)}; each {nameof(ManagerDef)} needs its own "
+                + $"{nameof(ManagerTab)} subclass";
         }
     }
 }

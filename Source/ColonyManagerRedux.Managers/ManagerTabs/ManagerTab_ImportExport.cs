@@ -1,6 +1,6 @@
 ﻿// ManagerTab_ImportExport.cs
 // Copyright Karel Kroeze, 2018-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 using ilyvion.Laboratory.UI;
 
@@ -10,8 +10,6 @@ namespace ColonyManagerRedux.Managers;
 internal sealed partial class ManagerTab_ImportExport(Manager manager) : ManagerTab(manager)
 {
     private static readonly Color DefaultFileTextColor = new(1f, 1f, 0.6f);
-
-    private string _folder = "";
 
     private const float IconSize = 32f;
 
@@ -24,15 +22,20 @@ internal sealed partial class ManagerTab_ImportExport(Manager manager) : Manager
     private const float MinButtonWidth = 70f;
 
     private const string SaveNameBase = "ManagerJobs_";
-    private const string SaveExtension = ".cmr";
     private const string TemplateNameBase = "Template_";
 
     private bool _templateMode;
 
     private string CurrentSaveNameBase => _templateMode ? TemplateNameBase : SaveNameBase;
 
-    private string CurrentSaveExtension =>
-        _templateMode ? ManagerJobTemplates.TemplateExtension : SaveExtension;
+    internal static readonly ManagerJobFile JobSaveFile = new(
+        "ManagerJobs",
+        ".cmr",
+        "ManagerJobs",
+        LanguageData.Keys.Templates.FileTypeJobSave
+    );
+
+    private ManagerJobFile CurrentFile => _templateMode ? ManagerJobTemplates.JobFile : JobSaveFile;
 
     private List<SaveFileInfo> _saveFiles = [];
 
@@ -68,7 +71,9 @@ internal sealed partial class ManagerTab_ImportExport(Manager manager) : Manager
         Widgets.DrawMenuSection(saveRect);
 
         DrawLoadSection(loadRect);
+        UIHighlighter.HighlightOpportunity(loadRect, "ColonyManagerRedux-ImportExport-Import");
         DrawSaveSection(saveRect);
+        UIHighlighter.HighlightOpportunity(saveRect, "ColonyManagerRedux-ImportExport-Export");
     }
 
     private void DrawModeBar(Rect rect)
@@ -83,25 +88,22 @@ internal sealed partial class ManagerTab_ImportExport(Manager manager) : Manager
         );
 
         if (
-            Widgets.ButtonText(
-                jobSavesRect,
-                "ColonyManagerRedux.ManagerImportExport.JobSaves".Translate()
-            ) && _templateMode
+            Widgets.ButtonText(jobSavesRect, LanguageData.ManagerImportExport.JobSaves)
+            && _templateMode
         )
         {
             SetMode(false);
         }
         if (
-            Widgets.ButtonText(
-                templatesRect,
-                "ColonyManagerRedux.ManagerImportExport.Templates".Translate()
-            ) && !_templateMode
+            Widgets.ButtonText(templatesRect, LanguageData.ManagerImportExport.Templates)
+            && !_templateMode
         )
         {
             SetMode(true);
         }
 
         Widgets.DrawBox(_templateMode ? templatesRect : jobSavesRect, 2);
+        UIHighlighter.HighlightOpportunity(rect, "ColonyManagerRedux-ImportExport-Mode");
     }
 
     private void SetMode(bool templateMode)
@@ -112,18 +114,10 @@ internal sealed partial class ManagerTab_ImportExport(Manager manager) : Manager
         }
 
         _templateMode = templateMode;
-        _folder = GetSaveLocation();
         Refresh();
     }
 
-    public override void PreOpen()
-    {
-        // set save location
-        _folder = GetSaveLocation();
-
-        // variable stuff
-        Refresh();
-    }
+    public override void PreOpen() => Refresh();
 
     public override void PostClose()
     {
@@ -141,7 +135,7 @@ internal sealed partial class ManagerTab_ImportExport(Manager manager) : Manager
         _selectedJobs = [.. _jobs.Select(_ => new MultiCheckboxState())];
 
         // fetch the list of saved jobs
-        _saveFiles = GetSavedFilesList();
+        _saveFiles = CurrentFile.GetSaveFiles();
 
         // set a valid default name
         _saveName = DefaultSaveName();
@@ -163,108 +157,47 @@ internal sealed partial class ManagerTab_ImportExport(Manager manager) : Manager
 
     private void DoExport(string name)
     {
-        _ = Manager.SetScribingMode(ScribingMode.Transfer);
         var exportJobs = SelectedJobs.ToList();
-        try
+        if (CurrentFile.Save(Manager, name, exportJobs))
         {
-            try
-            {
-                Scribe.saver.InitSaving(
-                    FilePath(name),
-                    _templateMode ? "ManagerJobTemplate" : "ManagerJobs"
-                );
-            }
-            catch (Exception ex)
-            {
-                GenUI.ErrorDialog("ProblemSavingFile".Translate(ex.ToString()));
-                return;
-            }
-
-            ScribeMetaHeaderUtility.WriteMetaHeader();
-
-            foreach (var job in exportJobs)
-            {
-                job.PreExport();
-            }
-            Scribe_Collections.Look(ref exportJobs, "jobs", LookMode.Deep);
-            foreach (var job in exportJobs)
-            {
-                job.PostExport();
-            }
-        }
-        catch (Exception ex)
-        {
-            ColonyManagerReduxMod.Instance.LogError("Exception while exporting jobs: " + ex);
-        }
-        finally
-        {
-            _ = Manager.SetScribingMode(ScribingMode.Normal);
-            Scribe.saver.FinalizeSaving();
             Messages.Message(
                 (
                     _templateMode
-                        ? "ColonyManagerRedux.ManagerTemplateSaved"
-                        : "ColonyManagerRedux.ManagerJobsExported"
+                        ? LanguageData.Keys.ManagerTemplateSaved
+                        : LanguageData.Keys.ManagerJobsExported
                 ).Translate(exportJobs.Count),
                 MessageTypeDefOf.TaskCompletion
             );
-            Refresh();
         }
+        Refresh();
     }
 
     private void DoImport(SaveFileInfo file)
     {
-        var filePath = _folder + "/" + file.FileInfo.Name;
+        var jobFile = CurrentFile;
         var fileName = Path.GetFileNameWithoutExtension(file.FileInfo.Name);
-        ScribeModMismatchUtility.LoadWithModMismatchConfirmation(
-            filePath,
-            "ColonyManagerRedux.Templates.ModMismatchHeader".Translate(
-                (
-                    _templateMode
-                        ? "ColonyManagerRedux.Templates.FileTypeTemplate"
-                        : "ColonyManagerRedux.Templates.FileTypeJobSave"
-                ).Translate(),
-                fileName
-            ),
-            () =>
-            {
-                Scribe.loader.InitLoading(filePath);
-                _ = Manager.SetScribingMode(ScribingMode.Transfer);
-                List<ManagerJob> exportedJobs = [];
-                try
-                {
-                    ScribeMetaHeaderUtility.LoadGameDataHeader(
-                        ScribeMetaHeaderUtility.ScribeHeaderMode.None,
-                        logVersionConflictWarning: true
-                    );
-                    Scribe_Collections.Look(ref exportedJobs, "jobs", LookMode.Deep, Manager);
-                    Scribe.loader.FinalizeLoading();
-                }
-                catch
-                {
-                    Scribe.ForceStop();
-                    return;
-                }
-                finally
-                {
-                    _ = Manager.SetScribingMode(ScribingMode.Normal);
-                }
-
+        jobFile.Load(
+            Manager,
+            fileName,
+            importedJobs =>
                 Find.WindowStack.Add(
                     new Dialog_ImportJobs(
                         Manager,
-                        exportedJobs,
+                        importedJobs,
                         (count) =>
                         {
                             Messages.Message(
-                                "ColonyManagerRedux.ManagerJobsImported".Translate(count),
+                                LanguageData.ManagerJobsImported(count),
                                 MessageTypeDefOf.TaskCompletion
                             );
                             Refresh();
                         }
                     )
-                );
-            }
+                ),
+            ex =>
+                GenUI.ErrorDialog(
+                    LanguageData.ProblemLoadingFile(jobFile.FileTypeLabel, fileName, ex.ToString())
+                )
         );
     }
 
@@ -282,23 +215,21 @@ internal sealed partial class ManagerTab_ImportExport(Manager manager) : Manager
             _templateMode && ColonyManagerReduxMod.Settings.DefaultTemplateName == templateName;
 
         var loadButtonLabel = (
-            _templateMode
-                ? "ColonyManagerRedux.ManagerApplyTemplate"
-                : "ColonyManagerRedux.ManagerImport"
+            _templateMode ? LanguageData.Keys.ManagerApplyTemplate : LanguageData.Keys.ManagerImport
         ).Translate();
         var loadButtonWidth = ButtonWidthFor(loadButtonLabel);
 
         var defaultButtonLabel = (
             isDefaultTemplate
-                ? "ColonyManagerRedux.ManagerTemplateIsDefault"
-                : "ColonyManagerRedux.ManagerSetTemplateAsDefault"
+                ? LanguageData.Keys.ManagerTemplateIsDefault
+                : LanguageData.Keys.ManagerSetTemplateAsDefault.Self
         ).Translate();
         // Use the wider of the two possible labels so the column doesn't shift width between
         // rows depending on whether that row's template happens to be the default.
         var defaultButtonWidth = _templateMode
             ? ButtonWidthFor(
-                "ColonyManagerRedux.ManagerTemplateIsDefault".Translate(),
-                "ColonyManagerRedux.ManagerSetTemplateAsDefault".Translate()
+                LanguageData.ManagerTemplateIsDefault,
+                LanguageData.ManagerSetTemplateAsDefault.Self
             )
             : 0f;
         var defaultButtonReserve = _templateMode ? defaultButtonWidth + Constants.Margin : 0f;
@@ -376,10 +307,11 @@ internal sealed partial class ManagerTab_ImportExport(Manager manager) : Manager
             )
             {
                 ColonyManagerReduxMod.Settings.DefaultTemplateName = templateName;
+                ColonyManagerReduxMod.Settings.Write();
             }
             TooltipHandler.TipRegionByKey(
                 defaultRect,
-                "ColonyManagerRedux.ManagerSetTemplateAsDefault.Tip"
+                LanguageData.Keys.ManagerSetTemplateAsDefault.Tip
             );
         }
 
@@ -401,6 +333,7 @@ internal sealed partial class ManagerTab_ImportExport(Manager manager) : Manager
                         if (isDefaultTemplate)
                         {
                             ColonyManagerReduxMod.Settings.DefaultTemplateName = null;
+                            ColonyManagerReduxMod.Settings.Write();
                         }
                         file.FileInfo.Delete();
                         Refresh();
@@ -408,7 +341,7 @@ internal sealed partial class ManagerTab_ImportExport(Manager manager) : Manager
                 )
             );
         }
-        TooltipHandler.TipRegionByKey(deleteRect, "ColonyManagerRedux.DeleteThisManagerFile");
+        TooltipHandler.TipRegionByKey(deleteRect, LanguageData.Keys.DeleteThisManagerFile);
 
         GUI.EndGroup();
     }
@@ -420,7 +353,7 @@ internal sealed partial class ManagerTab_ImportExport(Manager manager) : Manager
             // no saves found.
             GUI.color = Color.gray;
             Text.Anchor = TextAnchor.MiddleCenter;
-            Widgets.Label(rect, "ColonyManagerRedux.ManagerNoSaves".Translate());
+            Widgets.Label(rect, LanguageData.ManagerNoSaves);
             Text.Anchor = TextAnchor.UpperLeft;
             GUI.color = Color.white;
         }
@@ -471,16 +404,15 @@ internal sealed partial class ManagerTab_ImportExport(Manager manager) : Manager
             infoRect,
             (
                 _templateMode
-                    ? "ColonyManagerRedux.SelectTemplateJobs"
-                    : "ColonyManagerRedux.SelectExportJobs"
+                    ? LanguageData.Keys.SelectTemplateJobs
+                    : LanguageData.Keys.SelectExportJobs
             ).Translate()
         );
         infoRect.yMin += Constants.ListEntryHeight;
 
         DoJobList(infoRect);
 
-        GUI.SetNextControlName("ManagerJobsNameField");
-        var name = Widgets.TextField(nameRect, _saveName);
+        var name = Widgets_TextField.TextField(nameRect, _saveName, "ManagerJobsNameField");
         if (GenText.IsValidFilename(name))
         {
             _saveName = name;
@@ -492,8 +424,8 @@ internal sealed partial class ManagerTab_ImportExport(Manager manager) : Manager
                 buttonRect,
                 (
                     _templateMode
-                        ? "ColonyManagerRedux.SaveAsTemplate"
-                        : "ColonyManagerRedux.ManagerExport"
+                        ? LanguageData.Keys.SaveAsTemplate
+                        : LanguageData.Keys.ManagerExport
                 ).Translate(),
                 enabled: anySelected
             )
@@ -605,52 +537,8 @@ internal sealed partial class ManagerTab_ImportExport(Manager manager) : Manager
         position.y += rowRect.height;
     }
 
-    private string FilePath(string name) => _folder + "/" + name + CurrentSaveExtension;
-
-    private List<SaveFileInfo> GetSavedFilesList()
-    {
-        var directoryInfo = new DirectoryInfo(_folder);
-        if (!directoryInfo.Exists)
-        {
-            return [];
-        }
-
-        // raw files
-        var files =
-            from f in directoryInfo.GetFiles()
-            where f.Extension == CurrentSaveExtension
-            orderby f.LastWriteTime descending
-            select f;
-
-        // convert to RW save files - mostly for the headers
-        var saves = new List<SaveFileInfo>();
-        foreach (var current in files)
-        {
-            try
-            {
-                var saveFileInfo = new SaveFileInfo(current);
-                saveFileInfo.LoadData();
-                saves.Add(saveFileInfo);
-            }
-            catch (Exception ex)
-            {
-                ColonyManagerReduxMod.Instance.LogError(
-                    "Exception loading " + current.Name + ": " + ex
-                );
-                continue;
-            }
-        }
-
-        return saves;
-    }
-
-    private string GetSaveLocation() =>
-        _templateMode
-            ? ManagerJobTemplates.GetTemplateSaveLocation()
-            : GenFilePaths.FolderUnderSaveData("ManagerJobs");
-
     private bool SaveExists(string name) =>
-        _saveFiles.Any(save => save.FileInfo.Name == name + CurrentSaveExtension);
+        _saveFiles.Any(save => save.FileInfo.Name == name + CurrentFile.Extension);
 
     private void TryExport(string name)
     {
@@ -659,7 +547,7 @@ internal sealed partial class ManagerTab_ImportExport(Manager manager) : Manager
         {
             Find.WindowStack.Add(
                 new Dialog_Confirm(
-                    "ColonyManagerRedux.ManagerConfirmOverwrite".Translate(name),
+                    LanguageData.ManagerConfirmOverwrite(name),
                     delegate
                     {
                         DoExport(name);

@@ -1,6 +1,6 @@
 ﻿// ManagerJob.cs
 // Copyright Karel Kroeze, 2018-2020
-// Copyright (c) 2024–2025 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 using System.Buffers;
 using System.Text;
@@ -54,14 +54,10 @@ public abstract class ManagerJob<TSettings, TWorkData>(Manager manager)
         AnyBoxed<object?> data
     )
     {
-        if (data == null)
-        {
-            throw new ArgumentNullException(nameof(data));
-        }
+        ArgumentNullException.ThrowIfNull(data);
 
         AnyBoxed<TWorkData?> typedData = new(default);
-        yield return GatherJobDataCoroutine(jobLog, typedData)
-            .ResumeWhenOtherCoroutineIsCompleted();
+        yield return GatherJobDataCoroutine(jobLog, typedData).ResumeWhenOtherCoroutineSucceeds();
         data.Value = typedData.Value;
     }
 
@@ -114,6 +110,38 @@ public abstract class ManagerJob<TSettings, TWorkData>(Manager manager)
 }
 
 /// <summary>
+/// Represents a manager job with specific settings of type <typeparamref name="TSettings"/> and
+/// default settings of type <typeparamref name="TDefaultSettings"/>, whose asynchronous work is
+/// split into a gather phase and an execute phase as in
+/// <see cref="ManagerJob{TSettings, TWorkData}"/>.
+/// </summary>
+/// <typeparam name="TSettings">The type of settings associated with this manager job.</typeparam>
+/// <typeparam name="TDefaultSettings">
+/// The type of default settings associated with this manager job's job type.
+/// </typeparam>
+/// <typeparam name="TWorkData">The type used to carry the gather phase's decisions to the execute phase.</typeparam>
+[HotSwappable]
+#pragma warning disable CA1005 // Three type parameters are needed to expose both settings kinds
+public abstract class ManagerJob<TSettings, TDefaultSettings, TWorkData>(Manager manager)
+    : ManagerJob<TSettings, TWorkData>(manager)
+    where TSettings : ManagerSettings
+    where TDefaultSettings : ManagerDefaultSettings
+#pragma warning restore CA1005
+{
+    /// <summary>
+    /// Gets the manager default settings for this job's job type.
+    /// </summary>
+    public TDefaultSettings ManagerDefaultSettings =>
+        ColonyManagerReduxMod.Settings.ManagerDefaultSettingsFor<TDefaultSettings>(Def)
+        ?? throw new InvalidOperationException(
+            $"Type {GetType().Name} claims to have a "
+                + $"manager default settings type of {typeof(TDefaultSettings).Name}, but no such "
+                + "type has been registered. Did you remember to add your default settings type "
+                + "to your ManagerDef with a managerDefaultSettingsClass value?"
+        );
+}
+
+/// <summary>
 /// Represents a base class for all manager jobs, providing core functionality for job management,
 /// serialization, and interaction with the manager system.
 /// </summary>
@@ -139,14 +167,28 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
 
     private int _jobCreatedTick = Find.TickManager.TicksGame;
     private int _lastActionTick = -1;
+    private bool _forceUpdateRequested;
 
     /// <summary>
     /// Gets the number of ticks since the job was last updated.
     /// </summary>
     public int TicksSinceLastUpdate =>
-        _lastActionTick < 0
-            ? Find.TickManager.TicksGame - _jobCreatedTick
-            : Find.TickManager.TicksGame - _lastActionTick;
+        ComputeTicksSinceLastUpdate(
+            _lastActionTick,
+            _jobCreatedTick,
+            _forceUpdateRequested,
+            Find.TickManager.TicksGame
+        );
+
+    internal static int ComputeTicksSinceLastUpdate(
+        int lastActionTick,
+        int jobCreatedTick,
+        bool forceUpdateRequested,
+        int currentTick
+    ) =>
+        lastActionTick < 0
+            ? (forceUpdateRequested ? 0 : currentTick - jobCreatedTick)
+            : currentTick - lastActionTick;
 
     /// <summary>
     /// Gets the number of ticks since the job should have last been updated.
@@ -157,6 +199,20 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
     /// Gets a value indicating whether the job has been updated at least once.
     /// </summary>
     public bool HasBeenUpdated => _lastActionTick != -1;
+
+    /// <summary>
+    /// Gets a value indicating whether the mod created this job automatically and it isn't in use
+    /// yet. Such a job doesn't count as a conflict when a gravship lands, whether it's the map's
+    /// or the gravship's, and the map's is replaced when the gravship carries a job of the same
+    /// type.
+    /// </summary>
+    public virtual bool IsUnusedAutoCreatedJob => false;
+
+    /// <summary>
+    /// Gets a value indicating whether a force update has been requested (via <see cref="Untouch"/>)
+    /// and is still awaiting the job actually being processed.
+    /// </summary>
+    public bool IsForceUpdatePending => _forceUpdateRequested;
 
     internal Manager _manager;
 
@@ -175,6 +231,18 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
     internal int Priority;
 
     private bool _isSuspended;
+
+    private int _runsOverTimeLimit;
+
+    /// <summary>
+    /// How many of the job's latest runs in a row were stopped for going over
+    /// <see cref="Settings.JobTimeLimitTicks"/>.
+    /// </summary>
+    internal int RunsOverTimeLimit
+    {
+        get => _runsOverTimeLimit;
+        set => _runsOverTimeLimit = value;
+    }
 
     private UpdateInterval? _updateInterval;
     private int _updateIntervalScribe;
@@ -205,6 +273,12 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
     /// felling), for use as a "pending" overlay on top of the current-stock progress bar.
     /// </summary>
     public virtual int ExpectedAdditionalCount => 0;
+
+    /// <summary>
+    /// Gets whether counting <see cref="ExpectedAdditionalCount"/> failed, so that it is the last
+    /// count that worked. The UI marks such a count.
+    /// </summary>
+    public virtual bool ExpectedAdditionalCountFailed => false;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ManagerJob"/> class with the specified manager.
@@ -245,8 +319,7 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
     /// <summary>
     /// Gets the tooltip text displayed when the manager job has been completed.
     /// </summary>
-    public virtual string IsCompletedTooltip =>
-        "ColonyManagerRedux.Job.JobHasbeenCompletedTooltip".Translate();
+    public virtual string IsCompletedTooltip => LanguageData.Job.JobHasbeenCompletedTooltip;
 
     /// <summary>
     /// Gets a value indicating whether this manager job is valid.
@@ -280,11 +353,26 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
     public bool ShouldDoNow => IsManaged && ShouldUpdate;
 
     private bool ShouldUpdate =>
-        _lastActionTick < 0
-        || ((_lastActionTick + UpdateInterval.Ticks) < Find.TickManager.TicksGame);
+        ComputeShouldUpdate(
+            _forceUpdateRequested,
+            _lastActionTick,
+            UpdateInterval.Ticks,
+            Find.TickManager.TicksGame
+        );
+
+    internal static bool ComputeShouldUpdate(
+        bool forceUpdateRequested,
+        int lastActionTick,
+        int intervalTicks,
+        int currentTick
+    ) =>
+        forceUpdateRequested
+        || lastActionTick < 0
+        || (lastActionTick + intervalTicks) < currentTick;
 
     /// <summary>
-    /// Gets or sets a value indicating whether this manager job is currently suspended.
+    /// Gets or sets a value indicating whether this manager job is currently suspended. Suspending
+    /// the job stops a manager's work on it, whether that is in progress or paused.
     /// </summary>
     public bool IsSuspended
     {
@@ -293,30 +381,62 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
         {
             _isSuspended = value;
             CausedException = null;
+            RunsOverTimeLimit = 0;
+            if (value)
+            {
+                Manager?.JobTracker.CancelRunOf(this, "it was suspended");
+            }
         }
+    }
+
+    /// <summary>
+    /// Suspends the job because it threw <paramref name="exception"/> while being worked on. Unlike
+    /// setting <see cref="IsSuspended"/>, this doesn't cancel the run, which goes on to the next
+    /// due job.
+    /// </summary>
+    internal void SuspendForError(Exception exception)
+    {
+        _isSuspended = true;
+        CausedException = exception;
     }
 
     /// <summary>
     /// Gets the tooltip text displayed when the manager job has been suspended.
     /// </summary>
-    public virtual string IsSuspendedTooltip =>
-        "ColonyManagerRedux.Job.JobHasBeenSuspendedTooltip".Translate();
+    public virtual string IsSuspendedTooltip => LanguageData.Job.JobHasBeenSuspendedTooltip;
 
     /// <summary>
-    /// Gets the tooltip text displayed when the manager job has been suspended due to an exception.
+    /// Gets the tooltip text displayed when the manager job has been suspended due to an exception,
+    /// or for going over the time limit.
     /// </summary>
     public virtual string IsSuspendedDueToExceptionTooltip =>
-        "ColonyManagerRedux.Job.JobHasBeenSuspendedDueToExceptionTooltip".Translate();
+        IsSuspendedForTimeLimit
+            ? LanguageData.Job.JobHasBeenSuspendedOverTimeLimitTooltip
+            : LanguageData.Job.JobHasBeenSuspendedDueToExceptionTooltip;
+
+    /// <summary>
+    /// Whether <see cref="CausedException"/> is there because the job went over
+    /// <see cref="Settings.JobTimeLimitTicks"/>, not because it threw.
+    /// </summary>
+    internal bool IsSuspendedForTimeLimit => CausedException is JobTimeLimitException;
 
     /// <summary>
     /// Gets the <see cref="ManagerTab"/> associated with this manager job.
     /// </summary>
-    public ManagerTab Tab => Manager.Tabs.First(tab => tab.GetType() == _def.managerTabClass);
+    public ManagerTab Tab => Manager.TabFor(_def.managerTabClass);
 
     /// <summary>
     /// Gets an enumerable collection of target identifiers associated with this manager job.
     /// </summary>
     public abstract IEnumerable<string> Targets { get; }
+
+    /// <summary>
+    /// Gets the settings the player can change that exporting this job leaves out, such as
+    /// references to things on the map. When a manager is interrupted, its work on a job continues
+    /// later unless the job's exported data or any of these changed in the meantime. They are
+    /// compared in order, with <see cref="object.Equals(object, object)"/>.
+    /// </summary>
+    public virtual IEnumerable<object?> SettingsLeftOutOfExport => [];
 
     private CachedValue<string>? _cachedTargetsLabel;
 
@@ -330,9 +450,7 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
     public string TargetsLabel =>
         (
             _cachedTargetsLabel ??= new CachedValue<string>(() =>
-                Targets.Any()
-                    ? string.Join(", ", Targets)
-                    : (string)"ColonyManagerRedux.Common.None".Translate()
+                Targets.Any() ? string.Join(", ", Targets) : (string)LanguageData.Common.None
             )
         ).TryGetValue(out var label)
             ? label
@@ -385,19 +503,21 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
         {
             if (field == null && CausedException != null)
             {
-                ref var noStacktraceCaching = ref AccessTools.StaticFieldRefAccess<bool>(
-                    "HarmonyMod.HarmonyMain:noStacktraceCaching"
-                );
-
-                var originalValue = noStacktraceCaching;
-                noStacktraceCaching = true;
-                field = CausedException.ToString();
-                noStacktraceCaching = originalValue;
+                field = HarmonyModStacktraceCaching.ToStringUncached(CausedException);
             }
             return field;
         }
         private set;
     }
+
+    /// <summary>
+    /// Gets the tooltip text that explains <see cref="CausedException"/> on the job's row in a job
+    /// list, or null if there is none.
+    /// </summary>
+    public string? CausedExceptionTooltip =>
+        CausedException == null ? null
+        : IsSuspendedForTimeLimit ? CausedExceptionText
+        : LanguageData.Job.CausedException(CausedExceptionText).Resolve();
 
     internal void Initialize()
     {
@@ -407,7 +527,9 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
             ManagerJobComp? managerJobComp = null;
             try
             {
-                managerJobComp = (ManagerJobComp)Activator.CreateInstance(compProperties.compClass);
+                managerJobComp = ActivatorUtility.CreateInstance<ManagerJobComp>(
+                    compProperties.compClass
+                );
                 managerJobComp.Parent = this;
                 _comps.Add(managerJobComp);
                 managerJobComp.InitializeInt(compProperties);
@@ -429,6 +551,24 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
     /// Called after the manager job has been created to perform any additional initialization.
     /// </summary>
     public virtual void PostMake() { }
+
+    internal void PostMakeComps()
+    {
+        foreach (var comp in _comps)
+        {
+            try
+            {
+                comp.PostMake();
+            }
+            catch (Exception err)
+            {
+                ColonyManagerReduxMod.Instance.LogException(
+                    $"ManagerJobComp caused exception during {nameof(ManagerJobComp.PostMake)}",
+                    err
+                );
+            }
+        }
+    }
 
     /// <summary>
     /// Called before exporting this manager job, allowing for any necessary pre-export logic.
@@ -495,8 +635,11 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
                 "jobCreatedTick",
                 _lastActionTick < 0 ? Find.TickManager.TicksGame : _lastActionTick
             );
+            Scribe_Values.Look(ref _forceUpdateRequested, "forceUpdateRequested");
             Scribe_Values.Look(ref Priority, "priority");
             Scribe_Values.Look(ref _isSuspended, "isSuspended");
+            Scribe_Values.Look(ref _runsOverTimeLimit, "runsOverTimeLimit");
+            ExposeCausedException();
             Scribe_Values.Look(ref _jobState, "jobState");
         }
         if (Manager.ScribeSameMapData)
@@ -521,9 +664,8 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
         if (Scribe.mode == LoadSaveMode.PostLoadInit)
         {
             _updateInterval =
-                Utilities.UpdateIntervalOptions.FirstOrDefault(ui =>
-                    ui.Ticks == _updateIntervalScribe
-                ) ?? ColonyManagerReduxMod.Settings.DefaultUpdateInterval;
+                Utilities.UpdateIntervalFromTicks(_updateIntervalScribe)
+                ?? ColonyManagerReduxMod.Settings.DefaultUpdateInterval;
         }
 
         if (Scribe.mode == LoadSaveMode.LoadingVars)
@@ -534,6 +676,82 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
         foreach (var comp in _comps)
         {
             comp.PostExposeData();
+        }
+    }
+
+    /// <summary>
+    /// Scribes the text of the error that suspended this job. An error on a job that isn't
+    /// suspended is one found while loading, which each load looks for again. Loading uses
+    /// <see cref="RunsOverTimeLimit"/>, so that is scribed first.
+    /// </summary>
+    private void ExposeCausedException()
+    {
+        // Saved as bytes because an exception's text can hold characters that XML can't, which
+        // would make saving the game fail.
+        byte[]? textBytes = null;
+        if (Scribe.mode == LoadSaveMode.Saving && _isSuspended && CausedException != null)
+        {
+            textBytes = Encoding.UTF8.GetBytes(CausedExceptionTextForSaving(CausedException));
+        }
+
+        DataExposeUtility.LookByteArray(ref textBytes, "causedException");
+
+        if (Scribe.mode == LoadSaveMode.LoadingVars && _isSuspended && textBytes != null)
+        {
+            var text = Encoding.UTF8.GetString(textBytes);
+            CausedException =
+                RunsOverTimeLimit >= JobTracker.MaxRunsOverTimeLimit
+                    ? new JobTimeLimitException(text)
+                    : new SavedJobException(text);
+        }
+    }
+
+    private string CausedExceptionTextForSaving(Exception exception)
+    {
+        try
+        {
+            return CausedExceptionText ?? exception.GetType().ToString();
+        }
+        catch (Exception err)
+        {
+            ColonyManagerReduxMod.Instance.LogWarning(
+                $"Could not get the error text of {GetUniqueLoadID()} for saving: "
+                    + err.GetType().FullName
+            );
+            return exception.GetType().ToString();
+        }
+    }
+
+    /// <summary>
+    /// Called to finalize initialization of the manager job and its comps (called from MapComponent).
+    /// </summary>
+    protected internal void FinalizeInitInt()
+    {
+        try
+        {
+            FinalizeInit();
+        }
+        catch (Exception err)
+        {
+            ColonyManagerReduxMod.Instance.LogException(
+                $"ManagerJob caused exception during {nameof(FinalizeInit)}",
+                err
+            );
+        }
+
+        foreach (var comp in _comps)
+        {
+            try
+            {
+                comp.FinalizeInit();
+            }
+            catch (Exception err)
+            {
+                ColonyManagerReduxMod.Instance.LogException(
+                    $"ManagerJobComp caused exception during {nameof(ManagerJobComp.FinalizeInit)}",
+                    err
+                );
+            }
         }
     }
 
@@ -610,10 +828,7 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
         ManagerLog? jobLog = null
     )
     {
-        if (designations == null)
-        {
-            throw new ArgumentNullException(nameof(designations));
-        }
+        ArgumentNullException.ThrowIfNull(designations);
 
         var originalCount = designations.Count;
 
@@ -630,7 +845,7 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
         if (originalCount != newCount)
         {
             jobLog?.AddDetail(
-                "ColonyManagerRedux.Logs.CleanJobCompletedDesignations".Translate(
+                LanguageData.Logs.CleanJobCompletedDesignations(
                     originalCount - newCount,
                     originalCount,
                     newCount
@@ -663,10 +878,7 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
         ManagerLog? jobLog = null
     )
     {
-        if (designations == null)
-        {
-            throw new ArgumentNullException(nameof(designations));
-        }
+        ArgumentNullException.ThrowIfNull(designations);
 
         var originalCount = designations.Count;
         var gameDesignations = GetIntersectionDesignations(designationDef);
@@ -685,7 +897,7 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
         if (originalCount != newCount)
         {
             jobLog?.AddDetail(
-                "ColonyManagerRedux.Logs.CleanDeadDesignations".Translate(
+                LanguageData.Logs.CleanDeadDesignations(
                     originalCount - newCount,
                     originalCount,
                     newCount
@@ -695,18 +907,75 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
     }
 
     /// <summary>
+    /// Decides which designations need to be removed because the job no longer allows their
+    /// target, without deleting anything yet.
+    /// </summary>
+    /// <param name="designations">The designations to check.</param>
+    /// <param name="alreadyRemoving">Designations already planned for removal, which are skipped.</param>
+    /// <param name="isDisallowed">Whether a designation's target is no longer allowed.</param>
+    /// <returns>The designations to remove.</returns>
+    protected static List<Designation> PlanDisallowedDesignations(
+        IEnumerable<Designation> designations,
+        ICollection<Designation> alreadyRemoving,
+        Func<Designation, bool> isDisallowed
+    ) => [.. designations.Where(d => !alreadyRemoving.Contains(d) && isDisallowed(d))];
+
+    /// <summary>
+    /// Deletes the planned designations whose target is still not allowed, removes them from
+    /// <paramref name="designations"/>, and logs the targets they were on.
+    /// </summary>
+    /// <param name="designations">The job's own list of designations.</param>
+    /// <param name="toRemove">The designations planned by <see cref="PlanDisallowedDesignations"/>.</param>
+    /// <param name="isDisallowed">Whether a designation's target is no longer allowed.</param>
+    /// <param name="targetsLabel">The plural label of the job's targets, for the log.</param>
+    /// <param name="jobLog">The log to record the removal in.</param>
+    protected static void ExecuteDisallowedDesignations(
+        List<Designation> designations,
+        IEnumerable<Designation> toRemove,
+        Func<Designation, bool> isDisallowed,
+        string targetsLabel,
+        ManagerLog jobLog
+    )
+    {
+        ArgumentNullException.ThrowIfNull(designations);
+        ArgumentNullException.ThrowIfNull(toRemove);
+        ArgumentNullException.ThrowIfNull(isDisallowed);
+        ArgumentNullException.ThrowIfNull(jobLog);
+
+        List<LocalTargetInfo> removedTargets = [];
+        foreach (var des in toRemove)
+        {
+            // The designation may have been removed between planning and executing.
+            if (!des.IsInGame())
+            {
+                _ = designations.Remove(des);
+                continue;
+            }
+
+            // The target may have been allowed again between planning and executing.
+            if (!isDisallowed(des))
+            {
+                continue;
+            }
+
+            removedTargets.Add(des.target);
+            des.Delete();
+            _ = designations.Remove(des);
+        }
+        if (removedTargets.Count != 0)
+        {
+            jobLog.AddDetail(
+                LanguageData.Logs.CleanDisallowedDesignations(removedTargets.Count, targetsLabel),
+                removedTargets
+            );
+        }
+    }
+
+    /// <summary>
     /// Deletes this manager job, optionally performing cleanup before removal.
     /// </summary>
     /// <param name="cleanup">If true, performs cleanup before deleting the job.</param>
-    public virtual void Delete(bool cleanup = true)
-    {
-        if (cleanup)
-        {
-            CleanUp();
-        }
-
-        Manager.JobTracker.Delete(this, false);
-    }
+    public virtual void Delete(bool cleanup = true) => Manager.JobTracker.Delete(this, cleanup);
 
     /// <summary>
     /// Calculates the distance between the specified target and source position, optionally using path-based distance.
@@ -716,10 +985,7 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
     /// <returns>The calculated distance as a float value.</returns>
     public virtual float Distance(Thing target, IntVec3 source)
     {
-        if (target == null)
-        {
-            throw new ArgumentNullException(nameof(target));
-        }
+        ArgumentNullException.ThrowIfNull(target);
 
         if (UsePathBasedDistance)
         {
@@ -761,14 +1027,8 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
         List<float> distances
     )
     {
-        if (targets == null)
-        {
-            throw new ArgumentNullException(nameof(targets));
-        }
-        if (distances == null)
-        {
-            throw new ArgumentNullException(nameof(distances));
-        }
+        ArgumentNullException.ThrowIfNull(targets);
+        ArgumentNullException.ThrowIfNull(distances);
 
         var operationsPerTick = ColonyManagerReduxMod.Settings.GetOperationsPerTickForCoroutine(
             DistancesCoroutine
@@ -815,18 +1075,10 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
     )
         where TSorter : IComparable<TSorter>
     {
-        if (unsortedTargets == null)
-        {
-            throw new ArgumentNullException(nameof(unsortedTargets));
-        }
-        if (sortedTargets == null)
-        {
-            throw new ArgumentNullException(nameof(sortedTargets));
-        }
-        if (toThing == null)
-        {
-            throw new ArgumentNullException(nameof(toThing));
-        }
+        ArgumentNullException.ThrowIfNull(unsortedTargets);
+        ArgumentNullException.ThrowIfNull(sortedTargets);
+        ArgumentNullException.ThrowIfNull(toThing);
+        ArgumentNullException.ThrowIfNull(sorter);
 
         var targets = _tmpTargets.Count > 0 ? _tmpTargets.Dequeue() : [];
         var targetDistances = _tmpTargetDistances.Count > 0 ? _tmpTargetDistances.Dequeue() : [];
@@ -850,7 +1102,7 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
                 position,
                 targetDistances
             )
-            .ResumeWhenOtherCoroutineIsCompleted();
+            .ResumeWhenOtherCoroutineSucceeds();
 
         var origins = new List<TOrigin>(targets.Count);
         var things = new List<TThing>(targets.Count);
@@ -877,12 +1129,14 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
     )
         where TSorter : IComparable<TSorter>
     {
+        var scores = new TSorter[origins.Count];
         var indices = new List<int>(origins.Count);
         for (var i = 0; i < origins.Count; i++)
         {
+            scores[i] = sorter(things[i], distances[i]);
             indices.Add(i);
         }
-        indices.SortByDescending(i => sorter(things[i], distances[i]));
+        indices.SortByDescending(i => scores[i]);
 
         var result = new List<TOrigin>(origins.Count);
         foreach (var i in indices)
@@ -978,10 +1232,7 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
         Danger danger = Danger.Some
     )
     {
-        if (target == null)
-        {
-            throw new ArgumentNullException(nameof(target));
-        }
+        ArgumentNullException.ThrowIfNull(target);
 
         if (target.Position.Fogged(Manager.map))
         {
@@ -1012,7 +1263,9 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
         }
         else
         {
-            _reachabilityCache.Add(key, new CachedValue<bool>(result, ReachabilityCacheTicks));
+            var cache = new CachedValue<bool>(result, updated: true, ReachabilityCacheTicks);
+            _ = cache.Update(result);
+            _reachabilityCache.Add(key, cache);
         }
 
         return result;
@@ -1049,9 +1302,10 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
             .AppendLine(Label)
             .AppendLine("Load ID:" + GetUniqueLoadID())
             .AppendLine("Priority: " + Priority)
-            .AppendLine("Active: " + IsSuspended)
+            .AppendLine("Active: " + !IsSuspended)
             .AppendLine("JobCreatedTick: " + _jobCreatedTick)
             .AppendLine("LastActionTick: " + _lastActionTick)
+            .AppendLine("ForceUpdateRequested: " + _forceUpdateRequested)
             .AppendLine("Interval: " + UpdateInterval.Label)
             .AppendLine("TicksSinceLastUpdate: " + TicksSinceLastUpdate)
             .AppendLine("TicksSinceShouldUpdate: " + TicksSinceShouldUpdate)
@@ -1064,14 +1318,32 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
             .ToString();
 
     /// <summary>
-    /// Updates the last action tick to the current game tick, marking the job as recently updated.
+    /// Sets the job's creation tick to the current game tick. Called when the job is added to a
+    /// <see cref="JobTracker"/>, since tabs construct their new-job instance long before it's added.
     /// </summary>
-    public void Touch() => _lastActionTick = Find.TickManager.TicksGame;
+    internal void ResetCreatedTick() => _jobCreatedTick = Find.TickManager.TicksGame;
+
+    /// <summary>Sets the tick the job was last updated on.</summary>
+    internal void SetLastActionTick(int tick) => _lastActionTick = tick;
 
     /// <summary>
-    /// Resets the last action tick, marking the job as not having been updated.
+    /// Updates the last action tick to the current game tick, marking the job as recently updated.
     /// </summary>
-    public void Untouch() => _lastActionTick = -1;
+    public void Touch()
+    {
+        _lastActionTick = Find.TickManager.TicksGame;
+        _forceUpdateRequested = false;
+    }
+
+    /// <summary>
+    /// Requests that the job be force-updated: treated as due for an update right away, and as
+    /// freshly updated for outdated-tracking purposes, until it is next actually processed.
+    /// </summary>
+    public void Untouch()
+    {
+        _forceUpdateRequested = true;
+        Manager?.JobTracker.CancelPausedRunOf(this, "an update was forced");
+    }
 
     /// <inheritdoc/>
     public string GetUniqueLoadID() => $"ColonyManagerRedux_ManagerJob_{Manager.id}_{_loadID}";
@@ -1101,10 +1373,7 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
     public void ForAllCompsOfType<T>(Action<T> action)
         where T : ManagerJobComp
     {
-        if (action == null)
-        {
-            throw new ArgumentNullException(nameof(action));
-        }
+        ArgumentNullException.ThrowIfNull(action);
 
         foreach (var comp in CompsOfType<T>())
         {
@@ -1117,4 +1386,34 @@ public abstract class ManagerJob : ILoadReferenceable, IExposable
     /// </summary>
     /// <param name="area">The area that was removed.</param>
     protected internal virtual void Notify_AreaRemoved(Area area) { }
+
+    internal void Notify_AreaRemovedInt(Area area)
+    {
+        try
+        {
+            Notify_AreaRemoved(area);
+        }
+        catch (Exception err)
+        {
+            ColonyManagerReduxMod.Instance.LogException(
+                $"ManagerJob caused exception during {nameof(Notify_AreaRemoved)}",
+                err
+            );
+        }
+
+        foreach (var comp in _comps)
+        {
+            try
+            {
+                comp.Notify_AreaRemoved(area);
+            }
+            catch (Exception err)
+            {
+                ColonyManagerReduxMod.Instance.LogException(
+                    $"ManagerJobComp caused exception during {nameof(ManagerJobComp.Notify_AreaRemoved)}",
+                    err
+                );
+            }
+        }
+    }
 }

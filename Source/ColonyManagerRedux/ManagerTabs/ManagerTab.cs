@@ -1,6 +1,6 @@
 ﻿// ManagerTab.cs
 // Copyright Karel Kroeze, 2018-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 using ilyvion.Laboratory.Extensions;
 using ilyvion.Laboratory.UI;
@@ -46,6 +46,135 @@ public abstract class ManagerTab<T>(Manager manager) : ManagerTab(manager)
     /// Gets the currently selected job of type <typeparamref name="T"/> in this manager tab, or null if none is selected.
     /// </summary>
     public T? SelectedJob => (T?)Selected;
+
+    internal const string ManageTipKey = LanguageData.Keys.Common.Manage.Tip;
+    internal const string DeleteTipKey = LanguageData.Keys.Common.Delete.Tip;
+    internal const string DeleteConfirmKey = LanguageData.Keys.Common.Delete.Confirm;
+    internal const string CopyTipKey = LanguageData.Keys.Common.Copy.Tip;
+
+    /// <summary>
+    /// Gets a value indicating whether the Copy button is shown next to the Delete button of a
+    /// managed job.
+    /// </summary>
+    protected virtual bool AllowJobCopy => true;
+
+    /// <summary>
+    /// Draws the Manage button when the selected job is not managed yet, or the Delete button when
+    /// it is. Delete asks for confirmation first, unless Shift is held. Next to Delete, to its
+    /// left, it draws the Copy button, unless <see cref="AllowJobCopy"/> is false.
+    /// </summary>
+    /// <param name="rect">The rectangle in which to draw the button.</param>
+    protected void DrawManageDeleteButton(Rect rect)
+    {
+        var job = SelectedJob!;
+        if (!job.IsManaged)
+        {
+            if (Widgets.ButtonText(rect, LanguageData.Common.Manage.Self))
+            {
+                ManageJob(job);
+            }
+            TooltipHandler.TipRegionByKey(rect, ManageTipKey);
+            UIHighlighter.HighlightOpportunity(rect, ManagerHighlightTags.ManageButton);
+            ManagerLessons.Notify_ManageButtonShown();
+        }
+        else
+        {
+            if (CanCopyJob(job))
+            {
+                var copyRect = new Rect(rect) { x = rect.x - ButtonSize.x };
+                if (Widgets.ButtonText(copyRect, LanguageData.Common.Copy.Self))
+                {
+                    _ = CopyJob(job);
+                }
+                TooltipHandler.TipRegionByKey(copyRect, CopyTipKey);
+            }
+
+            if (
+                Widgets.ButtonText(rect, LanguageData.Common.Delete.Self)
+                && RequestDeleteJob(job, skipConfirmation: Event.current.shift) is { } dialog
+            )
+            {
+                Find.WindowStack.Add(dialog);
+            }
+            TooltipHandler.TipRegionByKey(rect, DeleteTipKey);
+        }
+    }
+
+    internal bool CanCopyJob(T job) => AllowJobCopy && job.IsManaged;
+
+    /// <summary>
+    /// Selects a new, unmanaged job with <paramref name="job"/>'s settings. Logs the error and
+    /// tells the player when the job can't be copied.
+    /// </summary>
+    /// <returns>The copy, or null if the job could not be copied.</returns>
+    internal T? CopyJob(T job)
+    {
+        T copy;
+        try
+        {
+            copy = ManagerJobCopy.Copy(job);
+        }
+        catch (Exception ex)
+        {
+            ColonyManagerReduxMod.Instance.LogException($"Failed to copy {job}", ex);
+            Messages.Message(
+                LanguageData.Common.Copy.Failed,
+                MessageTypeDefOf.RejectInput,
+                historical: false
+            );
+            return null;
+        }
+
+        Selected = copy;
+        Refresh();
+        return copy;
+    }
+
+    internal void ManageJob(T job)
+    {
+        job.IsManaged = true;
+        Manager.JobTracker.Add(job);
+        PostManageJob(job);
+        Refresh();
+        ManagerLessons.Notify_JobManaged(job);
+    }
+
+    /// <returns>
+    /// The confirmation dialog to show, or null if the job was deleted right away.
+    /// </returns>
+    internal Dialog_Confirm? RequestDeleteJob(T job, bool skipConfirmation)
+    {
+        if (skipConfirmation)
+        {
+            DeleteJob(job);
+            return null;
+        }
+
+        return new Dialog_Confirm(DeleteConfirmKey.Translate(Def.label), () => DeleteJob(job));
+    }
+
+    internal void DeleteJob(T job)
+    {
+        Manager.JobTracker.Delete(job);
+        if (Selected == job)
+        {
+            PostDeleteSelectedJob();
+        }
+        Refresh();
+    }
+
+    /// <summary>
+    /// Called by <see cref="DrawManageDeleteButton"/> after <paramref name="job"/> has been added
+    /// to the manager's jobs, before the tab is refreshed.
+    /// </summary>
+    /// <param name="job">The job that is now managed.</param>
+    protected virtual void PostManageJob(T job) { }
+
+    /// <summary>
+    /// Called by <see cref="DrawManageDeleteButton"/> after the selected job has been deleted,
+    /// before the tab is refreshed. Selects a new, unmanaged job by default.
+    /// </summary>
+    protected virtual void PostDeleteSelectedJob() => Selected = MakeNewJob();
 
     internal override (bool top, bool bottom) GetJobOrderBounds(
         ManagerJob job,
@@ -108,19 +237,16 @@ public abstract class ManagerTab<T>(Manager manager) : ManagerTab(manager)
         int id = 0
     )
     {
-        if (drawerFunc == null)
-        {
-            throw new ArgumentNullException(nameof(drawerFunc));
-        }
+        ArgumentNullException.ThrowIfNull(drawerFunc);
         if (id == 0 && Utilities.IsLikelyAnonymous(drawerFunc))
         {
             ColonyManagerReduxMod.Instance.LogWarning(
                 $"DrawSection drawerFunc seems to be an anonymous function; not providing a manual value for id "
                     + "may lead to unexpected behavior as these don't have a stable hash value. "
-                    + $"Auto-generated id for {drawerFunc.Method.Name} is {drawerFunc.GetHashCode()}"
+                    + $"Auto-generated id for {drawerFunc.Method.Name} is {Utilities.GetDelegateId(drawerFunc)}"
             );
         }
-        id = id != 0 ? id : drawerFunc.GetHashCode();
+        id = id != 0 ? id : Utilities.GetDelegateId(drawerFunc);
 
         var localPosition = position;
         SelectedJob!.ForAllCompsOfType<ManagerJobComp>(c =>
@@ -151,6 +277,10 @@ public abstract class ManagerTab<T>(Manager manager) : ManagerTab(manager)
         SelectedJob.ForAllCompsOfType<ManagerJobComp>(c =>
             c.PostRenderSection(sectionColumn, section, ref localPosition, width)
         );
+        UIHighlighter.HighlightOpportunity(
+            new Rect(position.x, position.y, width, localPosition.y - position.y - Margin),
+            ManagerHighlightTags.Section(section)
+        );
         position = localPosition;
     }
 }
@@ -164,6 +294,9 @@ public abstract class ManagerTab<T>(Manager manager) : ManagerTab(manager)
 public abstract class ManagerTab(Manager manager)
 #pragma warning restore CS8618
 {
+    internal const string CopyExceptionKey = LanguageData.Keys.Job.CopyExceptionToClipboard;
+    internal const string ExceptionCopiedKey = LanguageData.Keys.Job.ExceptionCopiedToClipboard;
+
     /// <summary>
     /// The default width of the left row in the manager tab UI.
     /// </summary>
@@ -279,10 +412,12 @@ public abstract class ManagerTab(Manager manager)
             leftRow.yMin += ButtonSize.y + Margin;
             var newJobButtonRect = new Rect(leftRow) { y = 0f, height = ButtonSize.y };
             DrawNewJobButton(newJobButtonRect);
+            UIHighlighter.HighlightOpportunity(newJobButtonRect, ManagerHighlightTags.NewJobButton);
         }
 
         // draw overview row
         DoJobList(leftRow);
+        UIHighlighter.HighlightOpportunity(leftRow, ManagerHighlightTags.JobList);
 
         // draw job interface if something is selected.
         if (Selected != null)
@@ -312,7 +447,6 @@ public abstract class ManagerTab(Manager manager)
                     );
 
                     var textRect = exceptionRect.AtZero();
-                    //textRect.yMin += Margin;
                     textRect.width = scrollView.ViewRect.width;
                     textRect.height = Mathf.Max(textHeight + (4 * Margin), exceptionRect.height);
                     scrollView.Height = textRect.height;
@@ -334,11 +468,11 @@ public abstract class ManagerTab(Manager manager)
                     ButtonWidth,
                     Text.LineHeight
                 );
-                if (Widgets.ButtonText(buttonRect, "Copy to clipboard"))
+                if (Widgets.ButtonText(buttonRect, CopyExceptionKey.Translate()))
                 {
                     GUIUtility.systemCopyBuffer = exceptionText;
                     Messages.Message(
-                        "Exception copied to clipboard.",
+                        ExceptionCopiedKey.Translate(),
                         MessageTypeDefOf.NeutralEvent,
                         historical: false
                     );
@@ -464,9 +598,7 @@ public abstract class ManagerTab(Manager manager)
                     new TipSignal(
                         job.IsSuspendedDueToExceptionTooltip
                             + "\n\n"
-                            + "ColonyManagerRedux.Job.ClickToChangeJob".Translate(
-                                "ColonyManagerRedux.Job.Unsuspend".Translate()
-                            )
+                            + LanguageData.Job.ClickToChangeJob(LanguageData.Job.Unsuspend)
                     )
                     {
                         // We do this so the exception is shown after
@@ -480,9 +612,7 @@ public abstract class ManagerTab(Manager manager)
                     stampRect,
                     job.IsSuspendedTooltip
                         + "\n\n"
-                        + "ColonyManagerRedux.Job.ClickToChangeJob".Translate(
-                            "ColonyManagerRedux.Job.Unsuspend".Translate()
-                        )
+                        + LanguageData.Job.ClickToChangeJob(LanguageData.Job.Unsuspend)
                 );
             }
         }
@@ -492,18 +622,14 @@ public abstract class ManagerTab(Manager manager)
                 stampRect,
                 job.IsCompletedTooltip
                     + "\n\n"
-                    + "ColonyManagerRedux.Job.ClickToChangeJob".Translate(
-                        "ColonyManagerRedux.Job.Suspend".Translate()
-                    )
+                    + LanguageData.Job.ClickToChangeJob(LanguageData.Job.Suspend)
             );
         }
         else
         {
             TooltipHandler.TipRegion(
                 stampRect,
-                "ColonyManagerRedux.Job.ClickToChangeJob".Translate(
-                    "ColonyManagerRedux.Job.Suspend".Translate()
-                )
+                LanguageData.Job.ClickToChangeJob(LanguageData.Job.Suspend)
             );
         }
 
@@ -562,15 +688,27 @@ public abstract class ManagerTab(Manager manager)
     // very expensive for long, untruncated strings (e.g. job sub-labels listing hundreds of
     // targets). Cache results per (text, width) pair so repeated draws of the same job/window
     // size don't repeat that work every frame.
+    private const int MaxCachedTruncateStrings = 200;
+    private const int MaxCachedTruncateWidths = 32;
     private readonly Dictionary<float, Dictionary<string, string>> _truncateCache = [];
 
-    private string TruncateCached(string text, float width)
+    /// <summary>
+    /// Truncates <paramref name="text"/> to fit <paramref name="width"/>, caching the result.
+    /// </summary>
+    /// <param name="text">The text to truncate.</param>
+    /// <param name="width">The maximum width of the text.</param>
+    /// <returns>The truncated text.</returns>
+    protected string TruncateCached(string text, float width)
     {
         if (!_truncateCache.TryGetValue(width, out var cache))
         {
+            if (_truncateCache.Count >= MaxCachedTruncateWidths)
+            {
+                _truncateCache.Clear();
+            }
             _truncateCache[width] = cache = [];
         }
-        else if (cache.Count >= 200)
+        else if (cache.Count >= MaxCachedTruncateStrings)
         {
             cache.Clear();
         }
@@ -615,17 +753,13 @@ public abstract class ManagerTab(Manager manager)
             Widgets.DrawRectFast(bgRect, Color.black.ToTransparent(.8f));
             IlyvionWidgets.Label(
                 new(rect) { height = rect.height - 15f },
-                "ColonyManagerRedux.History.JobSuspended".Translate(),
+                LanguageData.History.JobSuspended,
                 TextAnchor.MiddleCenter,
                 GameFont.Medium
             );
             IlyvionWidgets.Label(
                 new(rect) { y = rect.y + 20, height = rect.height - 15f },
-                "("
-                    + "ColonyManagerRedux.Job.ClickToChangeJob".Translate(
-                        "ColonyManagerRedux.Job.Unsuspend".Translate()
-                    )
-                    + ")",
+                "(" + LanguageData.Job.ClickToChangeJob(LanguageData.Job.Unsuspend) + ")",
                 TextAnchor.MiddleCenter,
                 GameFont.Small
             );
@@ -710,82 +844,220 @@ public abstract class ManagerTab(Manager manager)
     protected virtual void PostSelect() { }
 
     /// <summary>
-    /// Draws a shortcut toggle UI element that allows selecting or deselecting all options in a list.
+    /// Whether a shortcut row that toggles <paramref name="matchCount"/> of
+    /// <paramref name="optionCount"/> options is worth showing. Rows that toggle nothing, or
+    /// (unless <paramref name="isAllRow"/>) everything, add nothing over the All row and are
+    /// never shown.
     /// </summary>
-    /// <typeparam name="T">The type of the options.</typeparam>
-    /// <param name="options">The list of all available options.</param>
-    /// <param name="selected">The set of currently selected options.</param>
-    /// <param name="setAllowed">The action called to set whether an option is allowed (selected).</param>
-    /// <param name="rect">The rectangle area in which to draw the toggle.</param>
-    /// <param name="labelKey">The translation key for the toggle label.</param>
-    /// <param name="toolTipKey">The translation key for the tooltip, or null if none.</param>
-    protected static void DrawShortcutToggle<T>(
-        List<T> options,
-        HashSet<T> selected,
-        Action<T, bool> setAllowed,
-        Rect rect,
-        string labelKey,
-        string? toolTipKey
-    ) =>
-        DrawShortcutToggleCore(
-            options,
-            selected,
-            setAllowed,
-            rect,
-            labelKey.Translate(),
-            toolTipKey != null ? toolTipKey.Translate() : string.Empty
-        );
+    internal static bool IsShortcutRowVisible(
+        int matchCount,
+        int optionCount,
+        bool isAllRow = false
+    ) => matchCount > 0 && (isAllRow || matchCount < optionCount);
 
     /// <summary>
-    /// Like <see cref="DrawShortcutToggle{T}(List{T}, HashSet{T}, Action{T, bool}, Rect, string, string?)"/>,
-    /// but for groups that are derived at runtime instead of statically known ahead of time (e.g.
-    /// a recipe's ingredient categories), and so have no translation key of their own —
-    /// <paramref name="label"/> is used as-is instead of being resolved via <c>.Translate()</c>.
+    /// How a click on a shortcut row combines the row's options with the current selection.
     /// </summary>
-    /// <typeparam name="T">The type of the options.</typeparam>
-    /// <param name="options">The list of all available options in this group.</param>
-    /// <param name="selected">The set of currently selected options.</param>
-    /// <param name="setAllowed">The action called to set whether an option is allowed (selected).</param>
-    /// <param name="rect">The rectangle area in which to draw the toggle.</param>
-    /// <param name="label">The label to draw, already resolved to displayable text.</param>
-    protected static void DrawShortcutToggle<T>(
-        List<T> options,
-        HashSet<T> selected,
-        Action<T, bool> setAllowed,
-        Rect rect,
-        TaggedString label
-    ) => DrawShortcutToggleCore(options, selected, setAllowed, rect, label, string.Empty);
+    internal enum ShortcutClickMode
+    {
+        /// <summary>Turns the row's options all on, or all off if they already were all on.</summary>
+        Toggle,
 
-    private static void DrawShortcutToggleCore<T>(
-        List<T> options,
-        HashSet<T> selected,
+        /// <summary>Turns the row's options on and leaves everything else as is.</summary>
+        Add,
+
+        /// <summary>Turns the row's options off and leaves everything else as is.</summary>
+        Remove,
+
+        /// <summary>Turns the row's options on and every other option off.</summary>
+        Restrict,
+    }
+
+    /// <summary>
+    /// Maps held modifier keys to a click mode. Ctrl takes precedence over Alt, which takes
+    /// precedence over Shift.
+    /// </summary>
+    internal static ShortcutClickMode ShortcutClickModeFromModifiers(
+        bool control,
+        bool alt,
+        bool shift
+    ) =>
+        control ? ShortcutClickMode.Restrict
+        : alt ? ShortcutClickMode.Remove
+        : shift ? ShortcutClickMode.Add
+        : ShortcutClickMode.Toggle;
+
+    /// <summary>
+    /// Applies a shortcut row click. <paramref name="plainTurnsOn"/> is whether a
+    /// <see cref="ShortcutClickMode.Toggle"/> click turns the row's options on (as opposed to off).
+    /// </summary>
+    internal static void ApplyShortcutClick<T>(
+        List<T> matching,
+        List<T> allOptions,
         Action<T, bool> setAllowed,
-        Rect rect,
-        TaggedString label,
-        TipSignal tooltip
+        ShortcutClickMode mode,
+        bool plainTurnsOn
     )
     {
-        if (options == null)
+        switch (mode)
         {
-            throw new ArgumentNullException(nameof(options));
+            case ShortcutClickMode.Toggle:
+                matching.ForEach(o => setAllowed(o, plainTurnsOn));
+                break;
+            case ShortcutClickMode.Add:
+                matching.ForEach(o => setAllowed(o, true));
+                break;
+            case ShortcutClickMode.Remove:
+                matching.ForEach(o => setAllowed(o, false));
+                break;
+            case ShortcutClickMode.Restrict:
+                var keep = new HashSet<T>(matching);
+                allOptions.ForEach(o => setAllowed(o, keep.Contains(o)));
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(mode), mode, null);
         }
-        if (selected == null)
+    }
+
+    private static class ShortcutScratch<T>
+    {
+        internal static readonly List<T> Matching = [];
+    }
+
+    /// <summary>
+    /// Draws an All row followed by one row per <paramref name="categories"/> entry that
+    /// toggles at least one option.
+    /// </summary>
+    /// <returns>The height used.</returns>
+    protected static float DrawShortcutRows<T>(
+        Vector2 pos,
+        float width,
+        List<T> options,
+        HashSet<T> selected,
+        Action<T, bool> setAllowed,
+        IEnumerable<ShortcutCategory<T>> categories,
+        bool includeAllRow = true
+    )
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(categories);
+
+        var y = pos.y;
+        if (includeAllRow)
         {
-            throw new ArgumentNullException(nameof(selected));
+            DrawShortcutRow(
+                ref y,
+                pos.x,
+                width,
+                options,
+                options,
+                selected,
+                setAllowed,
+                LanguageData.Shortcuts.All.Self,
+                LanguageData.Shortcuts.All.Tip,
+                isAllRow: true
+            );
         }
 
-        var allSelected = options.All(selected.Contains);
-        var noneSelected = options.All(p => !selected.Contains(p));
+        var matching = ShortcutScratch<T>.Matching;
+        try
+        {
+            foreach (var category in categories)
+            {
+                matching.Clear();
+                foreach (var option in options)
+                {
+                    if (category.Predicate(option))
+                    {
+                        matching.Add(option);
+                    }
+                }
+
+                DrawShortcutRow(
+                    ref y,
+                    pos.x,
+                    width,
+                    matching,
+                    options,
+                    selected,
+                    setAllowed,
+                    category.LabelKey.Translate(),
+                    category.TipKey.Translate()
+                );
+            }
+        }
+        finally
+        {
+            matching.Clear();
+        }
+
+        return y - pos.y;
+    }
+
+    /// <summary>
+    /// Draws a single shortcut row at <paramref name="y"/> and advances <paramref name="y"/>
+    /// past it, unless the row is redundant (see <see cref="IsShortcutRowVisible"/>), in which
+    /// case nothing is drawn and <paramref name="y"/> is unchanged.
+    /// </summary>
+    /// <param name="y">The top of the row; advanced by the row height if drawn.</param>
+    /// <param name="x">The left edge of the row.</param>
+    /// <param name="width">The width of the row.</param>
+    /// <param name="matching">The options this row toggles.</param>
+    /// <param name="allOptions">All options in the list the row belongs to.</param>
+    /// <param name="selected">The set of currently selected options.</param>
+    /// <param name="setAllowed">The action called to set whether an option is allowed (selected).</param>
+    /// <param name="label">The row label, already resolved to displayable text.</param>
+    /// <param name="tooltip">The row tooltip, already resolved to displayable text.</param>
+    /// <param name="isAllRow">Whether this is the All row, which is shown even when it matches every option.</param>
+    protected static void DrawShortcutRow<T>(
+        ref float y,
+        float x,
+        float width,
+        List<T> matching,
+        List<T> allOptions,
+        HashSet<T> selected,
+        Action<T, bool> setAllowed,
+        TaggedString label,
+        TaggedString tooltip,
+        bool isAllRow = false
+    )
+    {
+        ArgumentNullException.ThrowIfNull(matching);
+        ArgumentNullException.ThrowIfNull(allOptions);
+        ArgumentNullException.ThrowIfNull(selected);
+
+        if (!IsShortcutRowVisible(matching.Count, allOptions.Count, isAllRow))
+        {
+            return;
+        }
+
+        var (allSelected, noneSelected) = Utilities.ToggleState(matching, selected);
+
+        void OnClick(bool plainTurnsOn)
+        {
+            ApplyShortcutClick(
+                matching,
+                allOptions,
+                setAllowed,
+                ShortcutClickModeFromModifiers(
+                    Event.current.control,
+                    Event.current.alt,
+                    Event.current.shift
+                ),
+                plainTurnsOn
+            );
+        }
 
         Utilities.DrawToggle(
-            rect,
+            new Rect(x, y, width, ListEntryHeight),
             label.Italic(),
-            tooltip,
+            tooltip + "\n\n" + LanguageData.Shortcuts.Modifiers.Tip,
             allSelected,
             noneSelected,
-            () => options.ForEach(p => setAllowed(p, true)),
-            () => options.ForEach(p => setAllowed(p, false))
+            () => OnClick(true),
+            () => OnClick(false)
         );
+        y += ListEntryHeight;
     }
 
     private readonly ScrollViewStatus _jobListScrollViewStatus = new();
@@ -796,12 +1068,39 @@ public abstract class ManagerTab(Manager manager)
     // measured yet are never culled, so their real height gets established on first draw.
     private readonly Dictionary<int, float> _jobRowHeights = [];
 
+    private readonly QuickSearchWidget _jobSearch = new();
+
+    /// <summary>The filter of the search box <see cref="DoJobList"/> draws above the job list.</summary>
+    internal QuickSearchFilter JobSearchFilter => _jobSearch.filter;
+
+    /// <summary>Whether <paramref name="job"/> is in this tab's job list.</summary>
+    internal bool ListsJob(ManagerJob job) => ManagerJobs.Contains(job);
+
     /// <summary>
-    /// Draws the job list UI for the manager tab.
+    /// Returns the jobs whose main label or sub-label matches <paramref name="filter"/>, or all
+    /// of them when the filter is inactive.
+    /// </summary>
+    internal static IEnumerable<ManagerJob> FilterJobsBySearch(
+        IEnumerable<ManagerJob> jobs,
+        QuickSearchFilter filter
+    ) =>
+        filter.Active
+            ? jobs.Where(job =>
+                filter.Matches(job.Tab.GetMainLabel(job))
+                || filter.Matches(job.Tab.GetSubLabel(job))
+            )
+            : jobs;
+
+    /// <summary>
+    /// Draws the job list UI for the manager tab, with a search field above it.
     /// </summary>
     /// <param name="rect">The rectangle area in which to draw the job list.</param>
     protected virtual void DoJobList(Rect rect)
     {
+        var searchRect = new Rect(rect.x, rect.y, rect.width, QuickSearchWidget.WidgetHeight);
+        _jobSearch.OnGUI(searchRect);
+        rect.yMin = searchRect.yMax + Margin;
+
         Widgets.DrawMenuSection(rect);
 
         using var scrollView = GUIScope.ScrollView(rect, _jobListScrollViewStatus);
@@ -810,46 +1109,38 @@ public abstract class ManagerTab(Manager manager)
         var cur = Vector2.zero;
         var i = 0;
 
-        foreach (var job in ManagerJobs)
+        foreach (var job in FilterJobsBySearch(ManagerJobs, _jobSearch.filter))
         {
-            var estimatedHeight = _jobRowHeights.TryGetValue(job.LoadID, out var cachedHeight)
-                ? cachedHeight
-                : float.MaxValue;
-            var row = new Rect(0f, cur.y, scrollView.ViewRect.width, estimatedHeight);
+            var row = CullingScrollList.DrawRow(
+                scrollView,
+                ref cur,
+                _jobRowHeights,
+                job.LoadID,
+                job,
+                (j, ref c, w) => DrawLocalListEntry(j, ref c, w, null)
+            );
 
-            if (!scrollView.CanCull(row.height, cur.y))
+            if (row is { } drawnRow)
             {
-                DrawLocalListEntry(job, ref cur, scrollView.ViewRect.width, null);
-
-                row.height = cur.y - row.y;
-                _jobRowHeights[job.LoadID] = row.height;
-
-                Widgets.DrawHighlightIfMouseover(row);
+                Widgets.DrawHighlightIfMouseover(drawnRow);
                 if (Selected == job)
                 {
-                    Widgets.DrawHighlightSelected(row);
+                    Widgets.DrawHighlightSelected(drawnRow);
                 }
 
                 if (i % 2 == 1)
                 {
-                    Widgets.DrawAltRect(row);
+                    Widgets.DrawAltRect(drawnRow);
                 }
 
-                if (job.CausedException is Exception ex)
+                if (job.CausedExceptionTooltip is { } errorTooltip)
                 {
-                    Widgets.DrawBox(row, 2, Resources.Error);
+                    Widgets.DrawBox(drawnRow, 2, Resources.Error);
 
-                    TooltipHandler.TipRegion(
-                        row,
-                        new TipSignal(
-                            "ColonyManagerRedux.Job.CausedException".Translate(
-                                job.CausedExceptionText
-                            )
-                        )
-                    );
+                    TooltipHandler.TipRegion(drawnRow, new TipSignal(errorTooltip));
                 }
 
-                if (Widgets.ButtonInvisible(row))
+                if (Widgets.ButtonInvisible(drawnRow))
                 {
                     if (Selected != job)
                     {
@@ -861,14 +1152,11 @@ public abstract class ManagerTab(Manager manager)
                     }
                 }
             }
-            else
-            {
-                cur.y += estimatedHeight;
-            }
 
             i++;
         }
 
+        _jobSearch.noResultsMatched = _jobSearch.filter.Active && i == 0;
         scrollView.Height = cur.y;
     }
 
@@ -878,7 +1166,7 @@ public abstract class ManagerTab(Manager manager)
     /// <param name="rect">The rectangle area in which to draw the button.</param>
     protected virtual void DrawNewJobButton(Rect rect)
     {
-        if (Widgets.ButtonText(rect, "ColonyManagerRedux.Job.New".Translate().Resolve()))
+        if (Widgets.ButtonText(rect, LanguageData.Job.New.Resolve()))
         {
             Selected = MakeNewJob();
         }
@@ -917,14 +1205,8 @@ public abstract class ManagerTab(Manager manager)
     /// </summary>
     public bool DrawOrderButtons(Rect rect, ManagerJob job, JobTracker jobTracker)
     {
-        if (job == null)
-        {
-            throw new ArgumentNullException(nameof(job));
-        }
-        if (jobTracker == null)
-        {
-            throw new ArgumentNullException(nameof(jobTracker));
-        }
+        ArgumentNullException.ThrowIfNull(job);
+        ArgumentNullException.ThrowIfNull(jobTracker);
 
         float width = 22;
         float height = 22;
@@ -954,32 +1236,41 @@ public abstract class ManagerTab(Manager manager)
         reOrdered |= Utilities.DrawReorderButton(
             topRect,
             Resources.ArrowTop,
-            "ColonyManagerRedux.Job.TopPriority".Translate(),
+            LanguageData.Job.TopPriority,
             top,
             () => TopPriority(jobTracker, job)
         );
         reOrdered |= Utilities.DrawReorderButton(
             upRect,
             Resources.ArrowUp,
-            "ColonyManagerRedux.Job.IncreasePriority".Translate(),
+            LanguageData.Job.IncreasePriority,
             top,
             () => IncreasePriority(jobTracker, job)
         );
         reOrdered |= Utilities.DrawReorderButton(
             downRect,
             Resources.ArrowDown,
-            "ColonyManagerRedux.Job.DecreasePriority".Translate(),
+            LanguageData.Job.DecreasePriority,
             bottom,
             () => DecreasePriority(jobTracker, job)
         );
         reOrdered |= Utilities.DrawReorderButton(
             bottomRect,
             Resources.ArrowBottom,
-            "ColonyManagerRedux.Job.BottomPriority".Translate(),
+            LanguageData.Job.BottomPriority,
             bottom,
             () => BottomPriority(jobTracker, job)
         );
+        // A job that is both first and last has no arrows to highlight.
+        if (!top || !bottom)
+        {
+            UIHighlighter.HighlightOpportunity(rect, ManagerHighlightTags.JobOrder);
+        }
 
+        if (reOrdered)
+        {
+            ManagerLessons.Notify_JobsReordered();
+        }
         return reOrdered;
     }
 

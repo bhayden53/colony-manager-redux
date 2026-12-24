@@ -1,6 +1,6 @@
-// ManagerTab_Overview_PawnOverviewTable.cs
+// ManagerTab_Livestock_AnimalsTable.cs
 // Copyright Karel Kroeze, 2020-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2025 Alexander Krivács Schrøder
 
 using ilyvion.Laboratory.Extensions;
 using ilyvion.Laboratory.UI;
@@ -20,6 +20,8 @@ internal partial class ManagerTab_Livestock
 #pragma warning restore CS8618
 
         protected bool IsCurrentTableWildTable => instance.animalsWildTable.IsCurrentTable();
+
+        internal static int CompareFullness(float a, float b) => a.CompareTo(b);
 
         public override void DoHeader(Rect rect, PawnTable table)
         {
@@ -74,9 +76,7 @@ internal partial class ManagerTab_Livestock
         }
 
         protected override string GetHeaderTip(PawnTable table) =>
-            "ColonyManagerRedux.Livestock.AgeHeader".Translate()
-            + "\n\n"
-            + base.GetHeaderTip(table);
+            LanguageData.Livestock.AgeHeader + "\n\n" + base.GetHeaderTip(table);
     }
 
     [HotSwappable]
@@ -88,10 +88,7 @@ internal partial class ManagerTab_Livestock
             IlyvionWidgets.Label(
                 rect,
                 estimatedMeatCount.ToString(CultureInfo.InvariantCulture),
-                "ColonyManagerRedux.Livestock.Yields".Translate(
-                    pawn.RaceProps.meatDef.LabelCap,
-                    estimatedMeatCount
-                ),
+                LanguageData.Livestock.Yields(pawn.RaceProps.meatDef.LabelCap, estimatedMeatCount),
                 TextAnchor.MiddleCenter,
                 GameFont.Tiny,
                 leftMargin: Margin
@@ -99,9 +96,7 @@ internal partial class ManagerTab_Livestock
         }
 
         protected override string GetHeaderTip(PawnTable table) =>
-            "ColonyManagerRedux.Livestock.MeatHeader".Translate()
-            + "\n\n"
-            + base.GetHeaderTip(table);
+            LanguageData.Livestock.MeatHeader + "\n\n" + base.GetHeaderTip(table);
 
         public override int Compare(Pawn a, Pawn b)
         {
@@ -124,7 +119,7 @@ internal partial class ManagerTab_Livestock
             IlyvionWidgets.Label(
                 rect,
                 milkableComp.Fullness.ToString("0%", CultureInfo.InvariantCulture),
-                "ColonyManagerRedux.Livestock.Yields".Translate(
+                LanguageData.Livestock.Yields(
                     milkableComp.Props.milkDef.LabelCap,
                     milkableComp.Props.milkAmount
                 ),
@@ -135,17 +130,10 @@ internal partial class ManagerTab_Livestock
         }
 
         protected override string GetHeaderTip(PawnTable table) =>
-            "ColonyManagerRedux.Livestock.MilkHeader".Translate()
-            + "\n\n"
-            + base.GetHeaderTip(table);
+            LanguageData.Livestock.MilkHeader + "\n\n" + base.GetHeaderTip(table);
 
-        public override int Compare(Pawn a, Pawn b)
-        {
-            var milkFullnessA = a.GetMilkFullness() * 100;
-            var milkFullnessB = b.GetMilkFullness() * 100;
-
-            return (int)(milkFullnessA - milkFullnessB);
-        }
+        public override int Compare(Pawn a, Pawn b) =>
+            CompareFullness(a.GetMilkFullness(), b.GetMilkFullness());
 
         public override bool VisibleCurrently =>
             !IsCurrentTableWildTable
@@ -167,7 +155,7 @@ internal partial class ManagerTab_Livestock
             IlyvionWidgets.Label(
                 rect,
                 shearableComp.Fullness.ToString("0%", CultureInfo.InvariantCulture),
-                "ColonyManagerRedux.Livestock.Yields".Translate(
+                LanguageData.Livestock.Yields(
                     shearableComp.Props.woolDef.LabelCap,
                     shearableComp.Props.woolAmount
                 ),
@@ -178,17 +166,10 @@ internal partial class ManagerTab_Livestock
         }
 
         protected override string GetHeaderTip(PawnTable table) =>
-            "ColonyManagerRedux.Livestock.WoolHeader".Translate()
-            + "\n\n"
-            + base.GetHeaderTip(table);
+            LanguageData.Livestock.WoolHeader + "\n\n" + base.GetHeaderTip(table);
 
-        public override int Compare(Pawn a, Pawn b)
-        {
-            var woolFullnessA = a.GetWoolFullness() * 100;
-            var woolFullnessB = b.GetWoolFullness() * 100;
-
-            return (int)(woolFullnessA - woolFullnessB);
-        }
+        public override int Compare(Pawn a, Pawn b) =>
+            CompareFullness(a.GetWoolFullness(), b.GetWoolFullness());
 
         public override bool VisibleCurrently =>
             !IsCurrentTableWildTable
@@ -207,7 +188,7 @@ internal partial class ManagerTab_Livestock
         public override bool VisibleCurrently => IsCurrentTableWildTable;
 
         protected override string GetHeaderTip(PawnTable table) =>
-            "ColonyManagerRedux.Livestock.TamingHeader".Translate();
+            LanguageData.Livestock.TamingHeader;
 
         public override void DoCell(Rect rect, Pawn pawn, PawnTable table)
         {
@@ -216,11 +197,8 @@ internal partial class ManagerTab_Livestock
                 GUI.DrawTexture(rect, Resources.Tame);
                 TooltipHandler.TipRegion(
                     rect,
-                    "ColonyManagerRedux.Livestock.AnimalIsDesignatedFor".Translate(
-                        "ColonyManagerRedux.Livestock.TamingHeader"
-                            .Translate()
-                            .ToString()
-                            .UncapitalizeFirst()
+                    LanguageData.Livestock.AnimalIsDesignatedFor(
+                        LanguageData.Livestock.TamingHeader.ToString().UncapitalizeFirst()
                     )
                 );
             }
@@ -257,13 +235,14 @@ internal partial class ManagerTab_Livestock
                 LivestockCullingStrategy.Butcher => Resources.Slaughter,
                 LivestockCullingStrategy.Release => Resources.ReleaseToTheWild,
                 LivestockCullingStrategy.Sterilize => Resources.Sterile,
+                LivestockCullingStrategy.Trade => Resources.Trade,
                 _ => throw new NotImplementedException(),
             };
 
         protected override string GetHeaderTip(PawnTable table)
         {
             var job = jobGetter()!;
-            return "ColonyManagerRedux.Livestock.WhetherAnimalIsCulledBy".Translate(
+            return LanguageData.Livestock.WhetherAnimalIsCulledBy(
                 $"ColonyManagerRedux.Livestock.Logs.{job.CullingStrategyAction.TranslationKey}.Action".Translate()
             );
         }
@@ -284,10 +263,10 @@ internal partial class ManagerTab_Livestock
                 TooltipHandler.TipRegion(
                     rect,
                     isAlreadyCulling
-                        ? "ColonyManagerRedux.Livestock.AnimalIsCulling".Translate(
+                        ? LanguageData.Livestock.AnimalIsCulling(
                             $"ColonyManagerRedux.Livestock.Logs.{job.CullingStrategyAction.TranslationKey}.Action".Translate()
                         )
-                        : "ColonyManagerRedux.Livestock.AnimalIsCulled".Translate(
+                        : LanguageData.Livestock.AnimalIsCulled(
                             $"ColonyManagerRedux.Livestock.Logs.{job.CullingStrategyAction.TranslationKey}.Culled".Translate()
                         )
                 );
@@ -304,34 +283,33 @@ internal partial class ManagerTab_Livestock
     )
     {
         PawnTable table = null!;
-        table = (PawnTable)
-            Activator.CreateInstance(
-                ManagerPawnTableDefOf.CM_ManagerLivestockAnimalTable.workerClass,
-                ManagerPawnTableDefOf.CM_ManagerLivestockAnimalTable,
+        table = ActivatorUtility.CreateInstance<PawnTable>(
+            ManagerPawnTableDefOf.CM_ManagerLivestockAnimalTable.workerClass,
+            ManagerPawnTableDefOf.CM_ManagerLivestockAnimalTable,
 #pragma warning disable IDE0004
-                (Func<IEnumerable<Pawn>>)(
-                    () =>
-                    {
-                        // PawnTables aren't very customizable, so we'll hijack this function to inject our
-                        // instance into the columns, since we need it there
-                        foreach (
-                            var item in table.def.columns.Where(c =>
-                                c.workerClass.IsSubclassOf(typeof(PawnColumnWorker_Livestock))
-                            )
+            (Func<IEnumerable<Pawn>>)(
+                () =>
+                {
+                    // PawnTables aren't very customizable, so we'll hijack this function to inject our
+                    // instance into the columns, since we need it there
+                    foreach (
+                        var item in table.def.columns.Where(c =>
+                            c.workerClass.IsSubclassOf(typeof(PawnColumnWorker_Livestock))
                         )
-                        {
-                            var worker = (PawnColumnWorker_Livestock)item.Worker;
-                            worker.instance = this;
-                            worker.jobGetter = jobGetter;
-                        }
-
-                        return animalGetter();
+                    )
+                    {
+                        var worker = (PawnColumnWorker_Livestock)item.Worker;
+                        worker.instance = this;
+                        worker.jobGetter = jobGetter;
                     }
-                ),
+
+                    return animalGetter();
+                }
+            ),
 #pragma warning restore IDE0004
-                UI.screenWidth - (int)(Margin * 2f),
-                (int)(UI.screenHeight - 35 - (Margin * 2f))
-            );
+            UI.screenWidth - (int)(Margin * 2f),
+            (int)(UI.screenHeight - 35 - (Margin * 2f))
+        );
 
         return table;
     }

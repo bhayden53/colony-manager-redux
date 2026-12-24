@@ -4,8 +4,17 @@
 			"path": "."
 		},
 		{
-			"path": "../../../../.var/app/com.valvesoftware.Steam/.steam/steam/steamapps/common/RimWorld/Data"
+			"path": "../colony-manager-redux.wiki"
+		},
+		{
+			"name": "ilyvion.LaboratoryMod",
+			"path": "../ilyvion.Laboratory/Source/ilyvion.LaboratoryMod"
+		},
+		{
+			"path": "../../../../.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/RimWorld/Data"
 		}
 	],
-	"settings": {}
+	"settings": {
+		"xml.format.maxLineWidth": 0
+	}
 }

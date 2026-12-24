@@ -1,6 +1,6 @@
 ﻿// CompManagerStation.cs
 // Copyright Karel Kroeze, 2018-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 namespace ColonyManagerRedux;
 
@@ -37,8 +37,8 @@ public class CompManagerStation : ThingComp
         {
             action = () =>
                 Find.MainTabsRoot.SetCurrentTab(ManagerMainButtonDefOf.ColonyManagerRedux_Manager),
-            defaultLabel = "ColonyManagerRedux.ManagerStation.OpenManagerTab".Translate(),
-            defaultDesc = "ColonyManagerRedux.ManagerStation.OpenManagerTab.Tip".Translate(),
+            defaultLabel = LanguageData.ManagerStation.OpenManagerTab.Self,
+            defaultDesc = LanguageData.ManagerStation.OpenManagerTab.Tip,
             icon = Resources.ManagerTab_Gizmo,
         };
 

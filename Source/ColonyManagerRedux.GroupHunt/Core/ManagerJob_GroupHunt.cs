@@ -41,7 +41,7 @@ internal sealed class ManagerJob_GroupHunt : ManagerJob<ManagerSettings_GroupHun
             {
                 var cachedValue = managerJob.GetYieldInTaggedCache();
                 yield return cachedValue
-                    .DoUpdateIfNeeded(force: true)
+                    .ForceUpdate()
                     .ResumeWhenOtherCoroutineIsCompleted();
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
                 count.Value = cachedValue.Value;
@@ -50,7 +50,7 @@ internal sealed class ManagerJob_GroupHunt : ManagerJob<ManagerSettings_GroupHun
             {
                 var cachedValue = managerJob.GetYieldInCorpsesCache();
                 yield return cachedValue
-                    .DoUpdateIfNeeded(force: true)
+                    .ForceUpdate()
                     .ResumeWhenOtherCoroutineIsCompleted();
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
                 count.Value = cachedValue.Value;
@@ -545,13 +545,13 @@ internal sealed class ManagerJob_GroupHunt : ManagerJob<ManagerSettings_GroupHun
         // Calculate total count
         var corpsesCachedValue = GetYieldInCorpsesCache();
         yield return corpsesCachedValue
-            .DoUpdateIfNeeded(force: true)
+            .ForceUpdate()
             .ResumeWhenOtherCoroutineIsCompleted();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
         var taggedCachedValue = GetYieldInTaggedCache();
         yield return taggedCachedValue
-            .DoUpdateIfNeeded(force: true)
+            .ForceUpdate()
             .ResumeWhenOtherCoroutineIsCompleted();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 

@@ -1,5 +1,5 @@
 // Dialog_ImportJobs.cs
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 using ilyvion.Laboratory.UI;
 
@@ -17,8 +17,17 @@ internal sealed class Dialog_ImportJobs : Window
 
     private static readonly Vector2 ButtonSize = new(175f, 38f);
 
-    private IEnumerable<ManagerJob> SelectedJobs =>
-        _jobs.Where((t, i) => _selectedJobs[i] == MultiCheckboxState.On);
+    private IEnumerable<ManagerJob> SelectedJobs => SelectImportable(_jobs, _selectedJobs);
+
+    /// <summary>The jobs whose checkbox is fully checked.</summary>
+    internal static IEnumerable<T> SelectImportable<T>(
+        IReadOnlyList<T> jobs,
+        IReadOnlyList<MultiCheckboxState> states
+    ) => jobs.Where((_, i) => states[i] == MultiCheckboxState.On);
+
+    /// <summary>Whether at least one job would be imported.</summary>
+    internal static bool AnySelected(IEnumerable<MultiCheckboxState> states) =>
+        states.Any(state => state == MultiCheckboxState.On);
 
     public Dialog_ImportJobs(Manager manager, List<ManagerJob> jobs, Action<int>? onImport = null)
     {
@@ -111,9 +120,9 @@ internal sealed class Dialog_ImportJobs : Window
             }
             catch
             {
-                label = job.GetType().FullName;
+                label = job.GetType().FullName ?? job.GetType().Name;
             }
-            Widgets.Label(jobRowRect, "ColonyManagerRedux.InvalidJob".Translate(label));
+            Widgets.Label(jobRowRect, LanguageData.InvalidJob(label));
             if (!string.IsNullOrEmpty(reason))
             {
                 Widgets.DrawHighlightIfMouseover(jobRowRect);
@@ -130,23 +139,16 @@ internal sealed class Dialog_ImportJobs : Window
     {
         Text.Font = GameFont.Small;
 
-        var labelHeight = Text.CalcHeight(
-            "ColonyManagerRedux.SelectImportJobs".Translate(),
-            inRect.width
-        );
-        Widgets.Label(
-            new Rect(0f, 0f, inRect.width, labelHeight),
-            "ColonyManagerRedux.SelectImportJobs".Translate()
-        );
+        var labelHeight = Text.CalcHeight(LanguageData.SelectImportJobs, inRect.width);
+        Widgets.Label(new Rect(0f, 0f, inRect.width, labelHeight), LanguageData.SelectImportJobs);
         var nextY = labelHeight + 5f;
 
         Rect jobsRect = new(inRect) { y = nextY };
         jobsRect.height -= nextY + ButtonSize.y + 5f;
-        Widgets.BeginGroup(jobsRect);
-        DoJobListGUI(jobsRect.AtZero());
-        Widgets.EndGroup();
-
-        Rect buttonsRect = new(inRect) { y = jobsRect.yMax + 5f, height = ButtonSize.y };
+        using (GUIScope.WidgetGroup(jobsRect))
+        {
+            DoJobListGUI(jobsRect.AtZero());
+        }
 
         if (
             Widgets.ButtonText(
@@ -158,7 +160,7 @@ internal sealed class Dialog_ImportJobs : Window
             Close();
         }
 
-        var anySelected = _selectedJobs.Any(t => t != MultiCheckboxState.Off);
+        var anySelected = AnySelected(_selectedJobs);
         if (
             IlyvionWidgets.DisableableButtonText(
                 new Rect(
@@ -167,7 +169,7 @@ internal sealed class Dialog_ImportJobs : Window
                     ButtonSize.x,
                     ButtonSize.y
                 ),
-                "ColonyManagerRedux.ManagerImport".Translate(),
+                LanguageData.ManagerImport,
                 enabled: anySelected
             )
         )
@@ -179,7 +181,7 @@ internal sealed class Dialog_ImportJobs : Window
     public override void OnAcceptKeyPressed()
     {
         base.OnAcceptKeyPressed();
-        var anySelected = _selectedJobs.Any(t => t != MultiCheckboxState.Off);
+        var anySelected = AnySelected(_selectedJobs);
         if (anySelected)
         {
             OnAccept();

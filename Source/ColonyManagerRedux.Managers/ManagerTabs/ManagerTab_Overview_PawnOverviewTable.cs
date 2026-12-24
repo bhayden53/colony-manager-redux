@@ -1,6 +1,6 @@
 // ManagerTab_Overview_PawnOverviewTable.cs
 // Copyright Karel Kroeze, 2020-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2025 Alexander Krivács Schrøder
 
 using ilyvion.Laboratory.Extensions;
 using ilyvion.Laboratory.UI;
@@ -85,8 +85,7 @@ internal partial class ManagerTab_Overview
         }
 
         private static string GetPawnActivityString(Pawn pawn) =>
-            pawn.jobs.curDriver?.GetReport()
-            ?? "ColonyManagerRedux.Overview.NoCurrentJob".Translate();
+            pawn.jobs.curDriver?.GetReport() ?? LanguageData.Overview.NoCurrentJob;
 
         public override int GetOptimalWidth(PawnTable table)
         {
@@ -160,8 +159,8 @@ internal partial class ManagerTab_Overview
 
         private static TaggedString GetLabel() =>
             Find.PlaySettings.useWorkPriorities
-                ? "ColonyManagerRedux.Overview.WorkPriority".Translate()
-                : "ColonyManagerRedux.Overview.WorkEnabled".Translate();
+                ? LanguageData.Overview.WorkPriority
+                : LanguageData.Overview.WorkEnabled;
 
         public override int GetMinWidth(PawnTable table) =>
             Math.Min((int)(24 + (2 * Constants.Margin)), (int)Text.CalcSize(GetHeaderTip(table)).x);
@@ -171,14 +170,17 @@ internal partial class ManagerTab_Overview
 
         public override int GetOptimalWidth(PawnTable table) => GetMaxWidth(table);
 
+        internal static int ComparePawnSuitability(
+            (int priority, float skill) a,
+            (int priority, float skill) b
+        ) => a.priority != b.priority ? a.priority - b.priority : (int)(b.skill - a.skill);
+
         public override int Compare(Pawn a, Pawn b)
         {
             var aValues = PawnComparisonValue(a);
             var bValues = PawnComparisonValue(b);
 
-            return aValues.priority != bValues.priority
-                ? aValues.priority - bValues.priority
-                : (int)(bValues.skill - aValues.skill);
+            return ComparePawnSuitability(aValues, bValues);
 
             (int priority, float skill) PawnComparisonValue(Pawn pawn)
             {
@@ -201,36 +203,35 @@ internal partial class ManagerTab_Overview
     private PawnTable? pawnOverviewTable;
 
     private PawnTable CreatePawnOverviewTable() =>
-        (PawnTable)
-            Activator.CreateInstance(
-                ManagerPawnTableDefOf.CM_ManagerJobWorkTable.workerClass,
-                ManagerPawnTableDefOf.CM_ManagerJobWorkTable,
-                (Func<IEnumerable<Pawn>>)(
-                    () =>
+        ActivatorUtility.CreateInstance<PawnTable>(
+            ManagerPawnTableDefOf.CM_ManagerJobWorkTable.workerClass,
+            ManagerPawnTableDefOf.CM_ManagerJobWorkTable,
+            (Func<IEnumerable<Pawn>>)(
+                () =>
+                {
+                    // PawnTables aren't very customizable, so we'll hijack this function to inject our
+                    // instance into the columns, since we need it there
+                    foreach (
+                        var item in pawnOverviewTable!.def.columns.Where(c =>
+                            c.workerClass.IsSubclassOf(typeof(PawnColumnWorker_Overview))
+                        )
+                    )
                     {
-                        // PawnTables aren't very customizable, so we'll hijack this function to inject our
-                        // instance into the columns, since we need it there
-                        foreach (
-                            var item in pawnOverviewTable!.def.columns.Where(c =>
-                                c.workerClass.IsSubclassOf(typeof(PawnColumnWorker_Overview))
-                            )
-                        )
-                        {
-                            ((PawnColumnWorker_Overview)item.Worker).instance = this;
-                        }
-                        foreach (
-                            var item in pawnOverviewTable!.Columns.Where(c =>
-                                c.workerClass == typeof(PawnColumnWorker_Label)
-                            )
-                        )
-                        {
-                            ((PawnColumnWorker_Label)item.Worker).instance = this;
-                        }
-
-                        return _workers;
+                        ((PawnColumnWorker_Overview)item.Worker).instance = this;
                     }
-                ),
-                UI.screenWidth - (int)(Constants.Margin * 2f),
-                (int)(UI.screenHeight - 35 - (Constants.Margin * 2f))
-            );
+                    foreach (
+                        var item in pawnOverviewTable!.Columns.Where(c =>
+                            c.workerClass == typeof(PawnColumnWorker_Label)
+                        )
+                    )
+                    {
+                        ((PawnColumnWorker_Label)item.Worker).instance = this;
+                    }
+
+                    return _workers;
+                }
+            ),
+            UI.screenWidth - (int)(Constants.Margin * 2f),
+            (int)(UI.screenHeight - 35 - (Constants.Margin * 2f))
+        );
 }

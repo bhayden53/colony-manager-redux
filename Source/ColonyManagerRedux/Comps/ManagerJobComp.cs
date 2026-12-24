@@ -1,5 +1,5 @@
 // ManagerJobComp.cs
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2025 Alexander Krivács Schrøder
 
 namespace ColonyManagerRedux;
 
@@ -32,6 +32,22 @@ public abstract class ManagerJobComp
     /// Called when the component is initialized; override to perform custom initialization logic.
     /// </summary>
     protected internal virtual void Initialize() { }
+
+    /// <summary>
+    /// Called once on a newly made job, after <see cref="ManagerJob.PostMake"/>, but not on a job
+    /// that is loaded or imported; override to apply <see cref="DefaultSettings"/>.
+    /// </summary>
+    protected internal virtual void PostMake() { }
+
+    /// <summary>
+    /// Gets this comp's default settings from the parent job type's
+    /// <see cref="ManagerDefaultSettings"/>, or null if
+    /// <see cref="ManagerJobCompProperties.defaultSettingsClass"/> is not set.
+    /// </summary>
+    public ManagerJobCompDefaultSettings? DefaultSettings =>
+        ColonyManagerReduxMod
+            .Settings.ManagerDefaultSettingsFor<ManagerDefaultSettings>(Parent.Def)
+            ?.CompDefaultSettingsFor(Props);
 
     /// <summary>
     /// Called every tick to update the component; override to implement custom ticking logic.
@@ -111,4 +127,16 @@ public abstract class ManagerJobComp
 
     /// <inheritdoc/>
     public override string ToString() => string.Concat(GetType().Name, "(parent=", Parent, ")");
+
+    /// <summary>
+    /// Called to finalize initialization of the manager job comp (called from MapComponent).
+    /// </summary>
+    protected internal virtual void FinalizeInit() { }
+
+    /// <summary>
+    /// Called when an area is removed from the map, after the parent job's own
+    /// <see cref="ManagerJob.Notify_AreaRemoved"/>; override to drop references to it.
+    /// </summary>
+    /// <param name="area">The area that was removed.</param>
+    protected internal virtual void Notify_AreaRemoved(Area area) { }
 }

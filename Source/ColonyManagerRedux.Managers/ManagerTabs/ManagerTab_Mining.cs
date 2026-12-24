@@ -1,6 +1,6 @@
 // ManagerTab_Mining.cs
 // Copyright Karel Kroeze, 2018-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 using System.Text;
 using ilyvion.Laboratory.UI;
@@ -13,6 +13,9 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
     : ManagerTab<ManagerJob_Mining>(manager)
 {
     private const string MiningOptions = "Mining.Options";
+
+    private readonly QuickSearchWidget _buildingSearch = new();
+    private readonly QuickSearchWidget _mineralSearch = new();
     public static HashSet<ThingDef> _metals =
     [
         .. DefDatabase<ThingDef>.AllDefsListForReading.Where(td =>
@@ -34,19 +37,100 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
         {
             _ = sb.Append("\n\n");
             var yield = string.Empty;
-            // stone chunks
-            yield = resource.IsChunk()
-                ? $"\n{resource.label}"
-                    + $"\n - {"ColonyManagerRedux.Info.ChanceToDrop".Translate(mineral.building.mineableDropChance.ToStringPercent())}"
-                    + $"\n - {resource.butcherProducts.Select(tc => tc.Label).ToCommaList()}"
-                // other
-                : $"{resource.label} x{mineral.building.mineableYield * Find.Storyteller.difficulty.mineYieldFactor}"
-                    + $"\n - {"ColonyManagerRedux.Info.ChanceToDrop".Translate(mineral.building.mineableDropChance.ToStringPercent())}";
+#pragma warning disable IDE0045
+            if (resource.IsChunk())
+            {
+                if (
+                    !resource.butcherProducts.NullOrEmpty() && !resource.smeltProducts.NullOrEmpty()
+                )
+                {
+                    yield =
+                        $"\n{resource.label}"
+                        + $"\n - {LanguageData.Info.ChanceToDrop(mineral.building.mineableDropChance.ToStringPercent())}"
+                        + $"\n - {resource.butcherProducts.Select(tc => tc.Label).ToCommaList()}"
+                        + $"\n - {resource.smeltProducts.Select(tc => tc.Label).ToCommaList()}";
+                }
+                else if (!resource.butcherProducts.NullOrEmpty())
+                {
+                    yield =
+                        $"\n{resource.label}"
+                        + $"\n - {LanguageData.Info.ChanceToDrop(mineral.building.mineableDropChance.ToStringPercent())}"
+                        + $"\n - {resource.butcherProducts.Select(tc => tc.Label).ToCommaList()}";
+                }
+                else if (!resource.smeltProducts.NullOrEmpty())
+                {
+                    yield =
+                        $"\n{resource.label}"
+                        + $"\n - {LanguageData.Info.ChanceToDrop(mineral.building.mineableDropChance.ToStringPercent())}"
+                        + $"\n - {resource.smeltProducts.Select(tc => tc.Label).ToCommaList()}";
+                }
+                else
+                {
+                    yield =
+                        $"\n{resource.label}"
+                        + $"\n - {LanguageData.Info.ChanceToDrop(mineral.building.mineableDropChance.ToStringPercent())}";
+                }
+            }
+            else
+            {
+                yield =
+                    $"{resource.label} x{mineral.building.mineableYield * Find.Storyteller.difficulty.mineYieldFactor}"
+                    + $"\n - {LanguageData.Info.ChanceToDrop(mineral.building.mineableDropChance.ToStringPercent())}";
+            }
+#pragma warning restore
 
             _ = sb.Append(I18n.YieldOne(yield));
         }
 
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// Gets the expected deconstruction refund of <paramref name="building"/>. A null def stands
+    /// for the building's (not yet known) stuff.
+    /// </summary>
+    internal static List<(ThingDef? def, int count)> GetBuildingYields(ThingDef building)
+    {
+        List<(ThingDef? def, int count)> yields = [];
+
+        void Add(ThingDef? def, int count)
+        {
+            var refund = ManagerJob_Mining.ClampScaledCount(
+                Mathf.RoundToInt(count * building.resourcesFractionWhenDeconstructed),
+                count
+            );
+            if (refund > 0)
+            {
+                yields.Add((def, refund));
+            }
+        }
+
+        if (building.MadeFromStuff)
+        {
+            Add(null, building.CostStuffCount);
+        }
+        if (!building.costList.NullOrEmpty())
+        {
+            foreach (var cost in building.costList)
+            {
+                Add(cost.thingDef, cost.count);
+            }
+        }
+
+        return yields;
+    }
+
+    public static string GetBuildingTooltip(ThingDef building)
+    {
+        var yields = GetBuildingYields(building);
+        return yields.Count == 0
+            ? building.description
+            : $"{building.description}\n\n"
+                + I18n.YieldMany(
+                    yields.Select(y =>
+                        $"{y.count}x {y.def?.LabelCap.Resolve() ?? LanguageData.Info.Stuff.Resolve()}"
+                    )
+                );
     }
 
     public override string GetSubLabel(ManagerJob job)
@@ -55,7 +139,7 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
         var subLabel = base.GetSubLabel(job);
         if (miningJob.DeconstructBuildings && miningJob.AllowedBuildings.Count > 0)
         {
-            if (subLabel == "ColonyManagerRedux.Common.None".Translate())
+            if (subLabel == LanguageData.Common.None)
             {
                 subLabel = "";
             }
@@ -82,7 +166,7 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
             allowedBuildings.Contains,
             (building, allow) => SelectedMiningJob.SetBuildingAllowed(building, allow),
             building => building.LabelCap,
-            building => building.description,
+            building => new TipSignal(() => GetBuildingTooltip(building), building.GetHashCode()),
             (rect, building) =>
             {
                 if (Widgets.InfoCardButtonWorker(rect))
@@ -90,30 +174,54 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
                     var stuffDef = GenStuff.AllowedStuffsFor(building).RandomElement();
                     Find.WindowStack.Add(new Dialog_InfoCard(building, stuffDef));
                 }
-            }
+            },
+            search: _buildingSearch
         );
     }
+
+    internal static IEnumerable<
+        IGrouping<DesignationCategoryDef, ThingDef>
+    > GroupBuildingsByDesignationCategory(IEnumerable<ThingDef> buildings) =>
+        buildings.Where(b => b.designationCategory != null).GroupBy(b => b.designationCategory);
 
     public float DrawAllowedBuildingsShortcuts(Vector2 pos, float width)
     {
         var start = pos;
-
-        // list of keys in allowed animals list (all animals in biome + visible animals on map)
-        var allowedBuildings = SelectedMiningJob.AllowedBuildings;
         var allBuildings = SelectedMiningJob.AllDeconstructibleBuildings;
 
-        // toggle all
-        var rowRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
-        DrawShortcutToggle(
+        void SetAllowed(ThingDef building, bool allow)
+        {
+            SelectedMiningJob.SetBuildingAllowed(building, allow);
+        }
+
+        pos.y += DrawShortcutRows(
+            pos,
+            width,
             allBuildings,
-            allowedBuildings,
-            (b, v) => SelectedMiningJob.SetBuildingAllowed(b, v),
-            rowRect,
-            "ColonyManagerRedux.Shortcuts.All",
-            null
+            SelectedMiningJob.AllowedBuildings,
+            SetAllowed,
+            []
         );
 
-        return rowRect.yMax - start.y;
+        foreach (
+            var category in GroupBuildingsByDesignationCategory(allBuildings)
+                .OrderBy(g => g.Key.LabelCap.Resolve(), StringComparer.OrdinalIgnoreCase)
+        )
+        {
+            DrawShortcutRow(
+                ref pos.y,
+                pos.x,
+                width,
+                [.. category],
+                allBuildings,
+                SelectedMiningJob.AllowedBuildings,
+                SetAllowed,
+                category.Key.LabelCap,
+                LanguageData.Mining.BuildingCategory.Tip(category.Key.label)
+            );
+        }
+
+        return pos.y - start.y;
     }
 
     public float DrawAllowedMinerals(Vector2 pos, float width)
@@ -128,81 +236,64 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
             (mineral, allow) => SelectedMiningJob.SetAllowMineral(mineral, allow),
             mineral => mineral.LabelCap,
             mineral => new TipSignal(() => GetMineralTooltip(mineral), mineral.GetHashCode()),
-            (rect, mineral) => Widgets.InfoCardButton(rect, mineral)
+            (rect, mineral) => Widgets.InfoCardButton(rect, mineral),
+            search: _mineralSearch
         );
     }
 
-    private readonly List<ThingDef> _tmpThings = [];
+    internal static bool IsStone(ThingDef mineral) => !mineral.building.isResourceRock;
 
-    public float DrawAllowedMineralsShortcuts(Vector2 pos, float width)
-    {
-        using var _ = new DoOnDispose(_tmpThings.Clear);
+    internal static bool IsMetalMineral(ThingDef mineral) =>
+        mineral.building.isResourceRock && IsMetal(mineral.building.mineableThing);
 
-        var start = pos;
+    internal static bool IsPreciousMineral(ThingDef mineral) =>
+        mineral.building.isResourceRock && (mineral.building.mineableThing?.smallVolume ?? false);
 
-        // list of keys in allowed animals list (all animals in biome + visible animals on map)
-        var allowedMinerals = SelectedMiningJob.AllowedMinerals;
-        var allMinerals = SelectedMiningJob.AllMinerals;
+    internal static bool IsDeepMineral(ThingDef mineral) =>
+        mineral.building.isResourceRock
+        && (mineral.building.mineableThing?.deepCommonality ?? 0) > 0;
 
-        var rowRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
+    internal static bool IsChunkYieldingMineral(ThingDef mineral) =>
+        mineral.building.mineableThing.IsChunk();
 
-        // toggle all
-        DrawShortcutToggle(
-            allMinerals,
-            allowedMinerals,
+    internal static bool IsDirectYieldingMineral(ThingDef mineral) =>
+        mineral.building.mineableThing != null && !mineral.building.mineableThing.IsChunk();
+
+    internal static readonly ShortcutCategory<ThingDef>[] _mineralShortcuts =
+    [
+        new(LanguageData.Keys.Mining.Stone.Self, LanguageData.Keys.Mining.Stone.Tip, IsStone),
+        new(
+            LanguageData.Keys.Mining.Metal.Self,
+            LanguageData.Keys.Mining.Metal.Tip,
+            IsMetalMineral
+        ),
+        new(
+            LanguageData.Keys.Mining.Precious.Self,
+            LanguageData.Keys.Mining.Precious.Tip,
+            IsPreciousMineral
+        ),
+        new(LanguageData.Keys.Mining.Deep.Self, LanguageData.Keys.Mining.Deep.Tip, IsDeepMineral),
+        new(
+            LanguageData.Keys.Mining.ChunkYielding.Self,
+            LanguageData.Keys.Mining.ChunkYielding.Tip,
+            IsChunkYieldingMineral
+        ),
+        new(
+            LanguageData.Keys.Mining.DirectYielding.Self,
+            LanguageData.Keys.Mining.DirectYielding.Tip,
+            IsDirectYieldingMineral
+        ),
+    ];
+
+    public float DrawAllowedMineralsShortcuts(Vector2 pos, float width) =>
+        DrawShortcutRows(
+            pos,
+            width,
+            SelectedMiningJob.AllMinerals,
+            SelectedMiningJob.AllowedMinerals,
             (m, v) => SelectedMiningJob.SetAllowMineral(m, v),
-            rowRect,
-            "ColonyManagerRedux.Shortcuts.All",
-            null
+            _mineralShortcuts
         );
-
-        // toggle stone
-        rowRect.y += ListEntryHeight;
-        _tmpThings.Clear();
-        _tmpThings.AddRange(allMinerals.Where(m => !m.building.isResourceRock));
-        DrawShortcutToggle(
-            _tmpThings,
-            allowedMinerals,
-            (m, v) => SelectedMiningJob.SetAllowMineral(m, v),
-            rowRect,
-            "ColonyManagerRedux.Mining.Stone",
-            "ColonyManagerRedux.Mining.Stone.Tip"
-        );
-
-        // toggle metal
-        rowRect.y += ListEntryHeight;
-        _tmpThings.Clear();
-        _tmpThings.AddRange(
-            allMinerals.Where(m => m.building.isResourceRock && IsMetal(m.building.mineableThing))
-        );
-        DrawShortcutToggle(
-            _tmpThings,
-            allowedMinerals,
-            (m, v) => SelectedMiningJob.SetAllowMineral(m, v),
-            rowRect,
-            "ColonyManagerRedux.Mining.Metal",
-            "ColonyManagerRedux.Mining.Metal.Tip"
-        );
-
-        // toggle precious
-        rowRect.y += ListEntryHeight;
-        _tmpThings.Clear();
-        _tmpThings.AddRange(
-            allMinerals.Where(m =>
-                m.building.isResourceRock && (m.building.mineableThing?.smallVolume ?? false)
-            )
-        );
-        DrawShortcutToggle(
-            _tmpThings,
-            allowedMinerals,
-            (m, v) => SelectedMiningJob.SetAllowMineral(m, v),
-            rowRect,
-            "ColonyManagerRedux.Mining.Precious",
-            "ColonyManagerRedux.Mining.Precious.Tip"
-        );
-
-        return rowRect.yMax - start.y;
-    }
 
     public static float DrawTaskPriorityOrder(
         List<ManagerJob_Mining.Task> tasks,
@@ -257,7 +348,7 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
             _ = Utilities.DrawReorderButton(
                 upRect,
                 Resources.ArrowUp,
-                "ColonyManagerRedux.Task.IncreasePriority".Translate(),
+                LanguageData.Task.IncreasePriority,
                 top,
                 () => swap = (i, i - 1)
             );
@@ -265,14 +356,14 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
             _ = Utilities.DrawReorderButton(
                 downRect,
                 Resources.ArrowDown,
-                "ColonyManagerRedux.Task.DecreasePriority".Translate(),
+                LanguageData.Task.DecreasePriority,
                 bottom,
                 () => swap = (i, i + 1)
             );
 
             IlyvionWidgets.Label(
                 labelRect,
-                $"{i + 1}. " + $"ColonyManagerRedux.Mining.TaskPriorityOrder.{task}".Translate(),
+                $"{i + 1}. " + LanguageData.Mining.TaskPriorityOrder.Of(task),
                 null,
                 TextAnchor.MiddleLeft
             );
@@ -298,8 +389,8 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
 
         Utilities.DrawToggle(
             rowRect,
-            "ColonyManagerRedux.Mining.AllowMining".Translate(),
-            "ColonyManagerRedux.Mining.AllowMining.Tip".Translate(),
+            LanguageData.Mining.AllowMining.Self,
+            LanguageData.Mining.AllowMining.Tip,
             ref job.AllowMining
         );
 
@@ -308,8 +399,8 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
         {
             Utilities.DrawToggle(
                 rowRect,
-                "ColonyManagerRedux.Mining.TakeOwnershipOfMiningJobs".Translate(),
-                "ColonyManagerRedux.Mining.TakeOwnershipOfMiningJobs.Tip".Translate(),
+                LanguageData.Mining.TakeOwnershipOfMiningJobs.Self,
+                LanguageData.Mining.TakeOwnershipOfMiningJobs.Tip,
                 ref job.TakeOwnershipOfMiningJobs
             );
         }
@@ -317,8 +408,8 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
         {
             IlyvionWidgets.Label(
                 rowRect,
-                "ColonyManagerRedux.Mining.TakeOwnershipOfMiningJobs".Translate(),
-                "ColonyManagerRedux.Mining.TakeOwnershipOfMiningJobs.Disabled.Tip".Translate(),
+                LanguageData.Mining.TakeOwnershipOfMiningJobs.Self,
+                LanguageData.Mining.TakeOwnershipOfMiningJobs.Disabled.Tip,
                 TextAnchor.MiddleLeft,
                 color: Color.grey,
                 leftMargin: Margin
@@ -328,8 +419,8 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
         rowRect.y += ListEntryHeight;
         Utilities.DrawToggle(
             rowRect,
-            "ColonyManagerRedux.Mining.ControlDeepDrills".Translate(),
-            "ColonyManagerRedux.Mining.ControlDeepDrills.Tip".Translate(),
+            LanguageData.Mining.ControlDeepDrills.Self,
+            LanguageData.Mining.ControlDeepDrills.Tip,
             ref job.ControlDeepDrills
         );
 
@@ -341,20 +432,58 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
         var rowRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
         Utilities.DrawToggle(
             rowRect,
-            "ColonyManagerRedux.Mining.HaulMapChunks".Translate(),
-            "ColonyManagerRedux.Mining.HaulMapChunks.Tip".Translate(),
+            LanguageData.Mining.CountChunkProducts.Self,
+            LanguageData.Mining.CountChunkProducts.Tip,
+            job.CountChunkProducts,
+            () =>
+            {
+                job.CountChunkProducts = !job.CountChunkProducts;
+                _ = job.ChunksCachedValue.ForceUpdate();
+                _ = job.DesignatedCachedValue.ForceUpdate();
+            }
+        );
+
+        rowRect.y += ListEntryHeight;
+        DrawHaulChunksToggle(
+            rowRect,
+            job.CountChunkProducts,
+            LanguageData.Keys.Mining.HaulMapChunks.Self,
             ref job.HaulMapChunks
         );
 
         rowRect.y += ListEntryHeight;
-        Utilities.DrawToggle(
+        DrawHaulChunksToggle(
             rowRect,
-            "ColonyManagerRedux.Mining.HaulMinedChunks".Translate(),
-            "ColonyManagerRedux.Mining.HaulMinedChunks.Tip".Translate(),
+            job.CountChunkProducts,
+            LanguageData.Keys.Mining.HaulMinedChunks.Self,
             ref job.HaulMinedChunks
         );
 
         return rowRect.yMax - pos.y;
+    }
+
+    internal static void DrawHaulChunksToggle(
+        Rect rowRect,
+        bool countChunkProducts,
+        string key,
+        ref bool checkOn
+    )
+    {
+        if (countChunkProducts)
+        {
+            Utilities.DrawToggle(rowRect, key.Translate(), $"{key}.Tip".Translate(), ref checkOn);
+        }
+        else
+        {
+            IlyvionWidgets.Label(
+                rowRect,
+                key.Translate(),
+                LanguageData.Mining.HaulChunks.Disabled.Tip,
+                TextAnchor.MiddleLeft,
+                color: Color.grey,
+                leftMargin: Margin
+            );
+        }
     }
 
     public float DrawDeconstructBuildings(ManagerJob_Mining job, Vector2 pos, float width)
@@ -362,8 +491,8 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
         var rowRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
         Utilities.DrawToggle(
             rowRect,
-            "ColonyManagerRedux.Mining.DeconstructBuildings".Translate(),
-            "ColonyManagerRedux.Mining.DeconstructBuildings.Tip".Translate(),
+            LanguageData.Mining.DeconstructBuildings.Self,
+            LanguageData.Mining.DeconstructBuildings.Tip,
             job.DeconstructBuildings,
             () => job.DeconstructBuildings = !job.DeconstructBuildings
         );
@@ -371,14 +500,14 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
         if (job.DeconstructBuildings)
         {
             var hasAncientDangerRect = Manager.AncientDangerRects.Count > 0;
-            var label = "ColonyManagerRedux.Mining.DeconstructAncientDangerWhenFogged".Translate();
+            var label = LanguageData.Mining.DeconstructAncientDangerWhenFogged.Self;
             var labelHeight = Text.CalcHeight(label, width - Margin);
             rowRect.y += ListEntryHeight;
             rowRect.height = labelHeight;
             Utilities.DrawToggle(
                 rowRect,
                 label,
-                "ColonyManagerRedux.Mining.DeconstructAncientDangerWhenFogged.Tip".Translate(),
+                LanguageData.Mining.DeconstructAncientDangerWhenFogged.Tip,
                 ref job.DeconstructAncientDangerWhenFogged,
                 leaveRoomForAdditionalIcon: !hasAncientDangerRect
             );
@@ -392,10 +521,7 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
                     SmallIconSize
                 ).CenteredOnYIn(rowRect);
                 iconRect.x -= SmallIconSize + Margin;
-                TooltipHandler.TipRegion(
-                    iconRect,
-                    "ColonyManagerRedux.Mining.CannotFindAncientDanger".Translate()
-                );
+                TooltipHandler.TipRegion(iconRect, LanguageData.Mining.CannotFindAncientDanger);
                 GUI.color = job.DeconstructAncientDangerWhenFogged ? Resources.Orange : Color.grey;
                 GUI.DrawTexture(iconRect, Resources.Warning);
                 GUI.color = Color.white;
@@ -408,12 +534,19 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
     public float DrawMiningArea(ManagerJob_Mining job, Vector2 pos, float width)
     {
         var start = pos;
-        AreaAllowedGUI.DoAllowedAreaSelectors(ref pos, width, ref job.MiningArea, 5, Manager);
+        AreaAllowedGUI.DoAllowedAreaSelectors(
+            ref pos,
+            width,
+            ref job.MiningArea,
+            AreaPurpose.Colonists,
+            5,
+            Manager
+        );
         Utilities.DrawToggle(
             ref pos,
             width,
-            "ColonyManagerRedux.InvertArea".Translate(),
-            "ColonyManagerRedux.InvertArea.Tip".Translate(),
+            LanguageData.InvertArea.Self,
+            LanguageData.InvertArea.Tip,
             ref job.InvertMiningArea
         );
         return pos.y - start.y;
@@ -424,16 +557,16 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
         var rowRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
         Utilities.DrawToggle(
             rowRect,
-            "ColonyManagerRedux.Mining.MineThickRoofs".Translate(),
-            "ColonyManagerRedux.Mining.MineThickRoofs.Tip".Translate(),
+            LanguageData.Mining.MineThickRoofs.Self,
+            LanguageData.Mining.MineThickRoofs.Tip,
             ref job.MineThickRoofs
         );
 
         rowRect.y += ListEntryHeight;
         Utilities.DrawToggle(
             rowRect,
-            "ColonyManagerRedux.Mining.CheckRoofSupport".Translate(),
-            "ColonyManagerRedux.Mining.CheckRoofSupport.Tip".Translate(),
+            LanguageData.Mining.CheckRoofSupport.Self,
+            LanguageData.Mining.CheckRoofSupport.Tip,
             ref job.CheckRoofSupport
         );
 
@@ -442,8 +575,8 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
         {
             Utilities.DrawToggle(
                 rowRect,
-                "ColonyManagerRedux.Mining.CheckRoofSupportAdvanced".Translate(),
-                "ColonyManagerRedux.Mining.CheckRoofSupportAdvanced.Tip".Translate(),
+                LanguageData.Mining.CheckRoofSupportAdvanced.Self,
+                LanguageData.Mining.CheckRoofSupportAdvanced.Tip,
                 ref job.CheckRoofSupportAdvanced,
                 true
             );
@@ -452,8 +585,8 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
         {
             IlyvionWidgets.Label(
                 rowRect,
-                "ColonyManagerRedux.Mining.CheckRoofSupportAdvanced".Translate(),
-                "ColonyManagerRedux.Mining.CheckRoofSupportAdvanced.Disabled.Tip".Translate(),
+                LanguageData.Mining.CheckRoofSupportAdvanced.Self,
+                LanguageData.Mining.CheckRoofSupportAdvanced.Disabled.Tip,
                 TextAnchor.MiddleLeft,
                 leftMargin: Margin,
                 color: Color.grey
@@ -463,8 +596,8 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
         rowRect.y += ListEntryHeight;
         Utilities.DrawToggle(
             rowRect,
-            "ColonyManagerRedux.Mining.CheckRoomDivision".Translate(),
-            "ColonyManagerRedux.Mining.CheckRoomDivision.Tip".Translate(),
+            LanguageData.Mining.CheckRoomDivision.Self,
+            LanguageData.Mining.CheckRoomDivision.Tip,
             ref job.CheckRoomDivision,
             true
         );
@@ -476,11 +609,11 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
     {
         var start = pos;
 
-        var currentCount = job.TriggerThreshold.GetCurrentCount();
+        var currentCount = job.TriggerThreshold.CurrentCountLabel;
         _ = job.ChunksCachedValue.DoUpdateIfNeeded();
-        var chunkCount = job.ChunksCachedValue.Value;
+        var chunkCount = job.ChunksCachedValue.CountLabel();
         _ = job.DesignatedCachedValue.DoUpdateIfNeeded();
-        var designatedCount = job.DesignatedCachedValue.Value;
+        var designatedCount = job.DesignatedCachedValue.CountLabel();
         var targetLabel = job.TriggerThreshold.TargetLabel;
         var chunkProductKind = job.GetChunkProductKind();
 
@@ -488,18 +621,18 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
             ref pos,
             width,
             ListEntryHeight,
-            "ColonyManagerRedux.Mining.TargetCount".Translate(
+            LanguageData.Mining.TargetCount.Self(
                 currentCount,
                 chunkCount,
                 designatedCount,
                 targetLabel
             ),
-            "ColonyManagerRedux.Mining.TargetCount.Tip".Translate(
+            LanguageData.Mining.TargetCount.Tip.Self(
                 currentCount,
                 chunkCount,
                 designatedCount,
                 targetLabel,
-                $"ColonyManagerRedux.Mining.TargetCount.Tip.{chunkProductKind}".Translate()
+                LanguageData.Mining.TargetCount.Tip.Of(chunkProductKind)
             ),
             job.Designations,
             delegate
@@ -512,16 +645,16 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
         Utilities.DrawToggle(
             ref pos,
             width,
-            "ColonyManagerRedux.SyncFilterAndAllowed".Translate(),
-            "ColonyManagerRedux.Mining.SyncFilterAndAllowed.Tip".Translate(),
+            LanguageData.SyncFilterAndAllowed,
+            LanguageData.Mining.SyncFilterAndAllowed.Tip,
             ref job.SyncFilterAndAllowed
         );
         Utilities.DrawReachabilityToggle(ref pos, width, ref job.ShouldCheckReachable);
         Utilities.DrawToggle(
             ref pos,
             width,
-            "ColonyManagerRedux.Threshold.PathBasedDistance".Translate(),
-            "ColonyManagerRedux.Threshold.PathBasedDistance.Tip".Translate(),
+            LanguageData.Threshold.PathBasedDistance.Self,
+            LanguageData.Threshold.PathBasedDistance.Tip,
             ref job.UsePathBasedDistance,
             true
         );
@@ -588,7 +721,7 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
             ButtonSize.y - Margin
         );
         var debugButtonRect = new Rect(buttonRect);
-        debugButtonRect.x -= ButtonSize.x + Margin;
+        debugButtonRect.x -= 2 * ButtonSize.x;
 
         // options
         Widgets_Section.BeginSectionColumn(
@@ -603,7 +736,7 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
             ref position,
             width,
             DrawThresholdSettings,
-            "ColonyManagerRedux.Threshold".Translate()
+            LanguageData.Threshold.Self
         );
         DrawSection(
             MiningOptions,
@@ -611,7 +744,7 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
             ref position,
             width,
             DrawTaskPriorityOrder,
-            "ColonyManagerRedux.Mining.TaskPriorityOrder".Translate()
+            LanguageData.Mining.TaskPriorityOrder.Self
         );
         DrawSection(
             MiningOptions,
@@ -619,7 +752,7 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
             ref position,
             width,
             DrawMining,
-            "ColonyManagerRedux.Mining.Mining".Translate()
+            LanguageData.Mining.Mining_
         );
         DrawSection(
             MiningOptions,
@@ -627,7 +760,7 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
             ref position,
             width,
             DrawChunks,
-            "ColonyManagerRedux.Mining.Chunks".Translate()
+            LanguageData.Mining.Chunks
         );
         DrawSection(
             MiningOptions,
@@ -642,7 +775,7 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
             ref position,
             width,
             DrawMiningArea,
-            "ColonyManagerRedux.Mining.MiningArea".Translate()
+            LanguageData.Mining.MiningArea
         );
         DrawSection(
             MiningOptions,
@@ -650,7 +783,7 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
             ref position,
             width,
             DrawRoofRoomChecks,
-            "ColonyManagerRedux.Mining.HealthAndSafety".Translate()
+            LanguageData.Mining.HealthAndSafety
         );
         Widgets_Section.EndSectionColumn(MiningOptions, position);
 
@@ -661,32 +794,16 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
             out position,
             out width
         );
-        var refreshRect = new Rect(
-            position.x + width - SmallIconSize - (2 * Margin),
-            position.y + Margin,
-            SmallIconSize,
-            SmallIconSize
+        var (refresh, toggleLock) = Utilities_TargetList.DrawHeaderButtons(
+            position,
+            width,
+            SelectedMiningJob.MineralsLockedToMap
         );
-        if (Widgets.ButtonImage(refreshRect, Resources.Refresh, Color.grey))
+        if (refresh)
         {
             SelectedMiningJob.RefreshAllBuildingsAndMinerals();
         }
-
-        var mineralsPadlockRect = new Rect(
-            refreshRect.x - (SmallIconSize + 1) - (2 * Margin),
-            position.y + Margin,
-            SmallIconSize + 1,
-            SmallIconSize
-        );
-        if (
-            Widgets.ButtonImage(
-                mineralsPadlockRect,
-                SelectedMiningJob.MineralsLockedToMap
-                    ? Resources.PadlockClosed
-                    : Resources.PadlockOpen,
-                Color.grey
-            )
-        )
+        if (toggleLock)
         {
             SelectedMiningJob.MineralsLockedToMap = !SelectedMiningJob.MineralsLockedToMap;
         }
@@ -695,7 +812,7 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
             ref position,
             width,
             DrawAllowedMineralsShortcuts,
-            "ColonyManagerRedux.Mining.AllowedMinerals".Translate()
+            LanguageData.Mining.AllowedMinerals
         );
         Widgets_Section.Section(ref position, width, DrawAllowedMinerals);
         Widgets_Section.EndSectionColumn("Mining.Minerals", position);
@@ -717,12 +834,9 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
                 SmallIconSize
             );
             if (
-                Widgets.ButtonImage(
+                Utilities_TargetList.DrawLockToMapButton(
                     buildingsPadlockRect,
                     SelectedMiningJob.BuildingsLockedToMap
-                        ? Resources.PadlockClosed
-                        : Resources.PadlockOpen,
-                    Color.grey
                 )
             )
             {
@@ -733,7 +847,7 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
                 ref position,
                 width,
                 DrawAllowedBuildingsShortcuts,
-                "ColonyManagerRedux.Mining.AllowedBuildings".Translate()
+                LanguageData.Mining.AllowedBuildings
             );
             Widgets_Section.Section(ref position, width, DrawAllowedBuildings);
 
@@ -745,31 +859,6 @@ internal sealed partial class ManagerTab_Mining(Manager manager)
             Find.WindowStack.Add(new Dialog_MiningDebugOptions(SelectedMiningJob));
         }
 
-        if (!SelectedMiningJob.IsManaged)
-        {
-            if (Widgets.ButtonText(buttonRect, "ColonyManagerRedux.Common.Manage".Translate()))
-            {
-                // activate job, add it to the stack
-                SelectedMiningJob.IsManaged = true;
-                Manager.JobTracker.Add(SelectedMiningJob);
-
-                // refresh source list
-                Refresh();
-            }
-        }
-        else
-        {
-            if (Widgets.ButtonText(buttonRect, "ColonyManagerRedux.Common.Delete".Translate()))
-            {
-                // inactivate job, remove from the stack.
-                Manager.JobTracker.Delete(SelectedMiningJob);
-
-                // remove content from UI
-                Selected = MakeNewJob();
-
-                // refresh source list
-                Refresh();
-            }
-        }
+        DrawManageDeleteButton(buttonRect);
     }
 }

@@ -1,6 +1,7 @@
 // Dialog_ScribeModMismatch.cs
 // Copyright (c) 2026 Alexander Krivács Schrøder
 
+using ilyvion.Laboratory.UI;
 using Verse.Sound;
 
 namespace ColonyManagerRedux;
@@ -27,9 +28,9 @@ internal sealed class Dialog_ScribeModMismatch(
     private List<string> _missingModsList = [];
     private List<string> _sharedModsList = [];
 
-    private Vector2 _addedModListScrollPosition = Vector2.zero;
-    private Vector2 _missingModListScrollPosition = Vector2.zero;
-    private Vector2 _sharedModListScrollPosition = Vector2.zero;
+    private readonly ScrollViewStatus _addedModListScrollViewStatus = new();
+    private readonly ScrollViewStatus _missingModListScrollViewStatus = new();
+    private readonly ScrollViewStatus _sharedModListScrollViewStatus = new();
 
     public override Vector2 InitialSize => new(900f, 750f);
 
@@ -77,7 +78,7 @@ internal sealed class Dialog_ScribeModMismatch(
         Text.Font = GameFont.Medium;
         Widgets.Label(
             new Rect(0f, y, inRect.width, Text.LineHeight),
-            "ColonyManagerRedux.Templates.ModMismatchTitle".Translate()
+            LanguageData.Templates.ModMismatchTitle
         );
         y += Text.LineHeight + 10f;
         Text.Font = GameFont.Small;
@@ -118,19 +119,19 @@ internal sealed class Dialog_ScribeModMismatch(
             DoModList(
                 new Rect(0f, y, columnWidth, listHeight),
                 _addedModsList,
-                ref _addedModListScrollPosition,
+                _addedModListScrollViewStatus,
                 new Color(0.27f, 0.4f, 0.1f)
             );
             DoModList(
                 new Rect(columnWidth + 10f, y, columnWidth, listHeight),
                 _missingModsList,
-                ref _missingModListScrollPosition,
+                _missingModListScrollViewStatus,
                 new Color(0.38f, 0.07f, 0.09f)
             );
             DoModList(
                 new Rect((columnWidth + 10f) * 2f, y, columnWidth, listHeight),
                 _sharedModsList,
-                ref _sharedModListScrollPosition,
+                _sharedModListScrollViewStatus,
                 null
             );
         }
@@ -152,30 +153,37 @@ internal sealed class Dialog_ScribeModMismatch(
         if (Widgets.ButtonText(loadAnywayRect, "LoadAnyway".Translate()))
         {
             SoundDefOf.Click.PlayOneShotOnCamera();
-            loadAction();
-            Close();
+            LoadAnyway();
         }
+    }
+
+    /// <summary>
+    /// Runs the load action and closes the dialog, as the "Load anyway" button does.
+    /// </summary>
+    internal void LoadAnyway()
+    {
+        loadAction();
+        Close();
     }
 
     private static void DoModList(
         Rect rect,
         List<string> modList,
-        ref Vector2 scrollPosition,
+        ScrollViewStatus scrollViewStatus,
         Color? rowColor
     )
     {
-        var viewRect = new Rect(0f, 0f, rect.width - 16f, modList.Count * ModRowHeight);
-        Widgets.BeginScrollView(rect, ref scrollPosition, viewRect);
+        using var scrollView = GUIScope.ScrollView(rect, scrollViewStatus);
         for (var i = 0; i < modList.Count; i++)
         {
-            var rowRect = new Rect(0f, i * ModRowHeight, rect.width, ModRowHeight);
+            var rowRect = new Rect(0f, i * ModRowHeight, scrollView.ViewRect.width, ModRowHeight);
             if (rowColor.HasValue)
             {
                 Widgets.DrawBoxSolid(rowRect, rowColor.Value);
             }
             DoModRow(rowRect, modList[i], i);
         }
-        Widgets.EndScrollView();
+        scrollView.Height = modList.Count * ModRowHeight;
     }
 
     private static void DoModRow(Rect rect, string modName, int index)

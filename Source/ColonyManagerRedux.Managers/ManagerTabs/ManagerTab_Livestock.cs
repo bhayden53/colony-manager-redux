@@ -1,13 +1,12 @@
 ﻿// ManagerTab_Livestock.cs
 // Copyright Karel Kroeze, 2020-2020
-// Copyright (c) 2024–2025 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 using ilyvion.Laboratory.Extensions;
 using ilyvion.Laboratory.UI;
 using static ColonyManagerRedux.Constants;
 using static ColonyManagerRedux.Managers.ManagerJob_Livestock;
 using static ColonyManagerRedux.Utilities;
-using TabRecord = ilyvion.Laboratory.UI.TabRecord;
 
 namespace ColonyManagerRedux.Managers;
 
@@ -18,9 +17,14 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
     internal const int EntriesPerRow = 3;
     private readonly List<PawnKindDef> _availablePawnKinds = [];
 
-    private string[] _newCounts = ["", "", "", ""];
+    private readonly VenerationCoverageCache _venerationCoverage =
+        VenerationCoverageCache.ForFreeColonistsOf(manager.map);
 
-    private Vector2 _scrollPosition = Vector2.zero;
+    private string[] _newCounts = ["", "", "", ""];
+    private string[] _newMinimumCounts = ["", "", "", ""];
+    private string _trainingLimitBuffer = "";
+
+    private readonly ScrollViewStatus _availableScrollViewStatus = new();
     private PawnKindDef? _selectedAvailable;
 
     protected override bool CreateNewSelectedJobOnMake => false;
@@ -35,7 +39,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
     {
         if (Selected != null)
         {
-            _currentTab = TabList[1].Tab;
+            Tabs.ShowJobList();
         }
         _selectedAvailable = null;
         if (Selected != null)
@@ -45,6 +49,10 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
                 .. SelectedJob!.TriggerPawnKind.CountTargets.Select(v =>
                     v.ToString(CultureInfo.InvariantCulture)
                 ),
+            ];
+            _newMinimumCounts =
+            [
+                .. SelectedJob!.MinimumCounts.Select(v => v.ToString(CultureInfo.InvariantCulture)),
             ];
         }
         animalsTameTable?.SetDirty();
@@ -61,6 +69,9 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
     }
 
     protected override bool ShouldHaveNewJobButton => false;
+
+    // A map has only one livestock job per animal kind.
+    protected override bool AllowJobCopy => false;
 
     public override (string label, Vector2 labelSize) GetFullLabel(
         ManagerJob job,
@@ -141,12 +152,11 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         );
 #pragma warning disable IDE0072
         return !report.Accepted
-            ? (string)"ColonyManagerRedux.Livestock.MasterUnavailable".Translate()
+            ? (string)LanguageData.Livestock.MasterUnavailable
             : job.Masters switch
             {
-                MasterMode.Specific => job.Master?.LabelShort
-                    ?? "ColonyManagerRedux.Common.None".Translate(),
-                _ => (string)$"ColonyManagerRedux.Livestock.MasterMode.{job.Masters}".Translate(),
+                MasterMode.Specific => job.Master?.LabelShort ?? LanguageData.Common.None,
+                _ => (string)LanguageData.Livestock.MasterMode(job.Masters),
             };
 #pragma warning restore IDE0072
     }
@@ -156,7 +166,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         job.Trainers switch
         {
             MasterMode.Specific => job.Trainer?.LabelShort ?? "BUG: INVALID",
-            _ => (string)$"ColonyManagerRedux.Livestock.MasterMode.{job.Trainers}".Translate(),
+            _ => (string)LanguageData.Livestock.MasterMode(job.Trainers),
         };
 #pragma warning restore IDE0072
 
@@ -176,7 +186,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         {
             IlyvionWidgets.Label(
                 rect,
-                "ColonyManagerRedux.Livestock.NoPawnKindSelected".Translate(),
+                LanguageData.Livestock.NoPawnKindSelected,
                 TextAnchor.MiddleCenter,
                 color: Color.gray
             );
@@ -216,7 +226,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             ref position,
             width,
             DrawTargetCountsSection,
-            "ColonyManagerRedux.Livestock.TargetCountsHeader".Translate()
+            LanguageData.Livestock.TargetCountsHeader
         );
         DrawSection(
             LivestockOptions,
@@ -224,7 +234,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             ref position,
             width,
             DrawTamingSection,
-            "ColonyManagerRedux.Livestock.TamingHeader".Translate()
+            LanguageData.Livestock.TamingHeader
         );
         DrawSection(
             LivestockOptions,
@@ -232,7 +242,15 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             ref position,
             width,
             DrawCullingSection,
-            "ColonyManagerRedux.Livestock.CullingHeader".Translate()
+            LanguageData.Livestock.CullingHeader
+        );
+        DrawSection(
+            LivestockOptions,
+            "MeatTarget",
+            ref position,
+            width,
+            DrawMeatTargetSection,
+            LanguageData.Livestock.MeatTargetHeader
         );
         DrawSection(
             LivestockOptions,
@@ -240,7 +258,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             ref position,
             width,
             DrawCullingExceptionsSection,
-            "ColonyManagerRedux.Livestock.CullingExceptionsHeader".Translate()
+            LanguageData.Livestock.CullingExceptionsHeader
         );
         DrawSection(
             LivestockOptions,
@@ -248,7 +266,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             ref position,
             width,
             DrawTrainingSection,
-            "ColonyManagerRedux.Livestock.TrainingHeader".Translate()
+            LanguageData.Livestock.TrainingHeader
         );
         DrawSection(
             LivestockOptions,
@@ -256,7 +274,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             ref position,
             width,
             DrawAreaRestrictionsSection,
-            "ColonyManagerRedux.Livestock.AreaRestrictionsHeader".Translate()
+            LanguageData.Livestock.AreaRestrictionsHeader
         );
         DrawSection(
             LivestockOptions,
@@ -264,7 +282,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             ref position,
             width,
             DrawFollowSection,
-            "ColonyManagerRedux.Livestock.FollowHeader".Translate()
+            LanguageData.Livestock.FollowHeader
         );
 
         position.y -= Margin;
@@ -273,108 +291,76 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
 
         DrawAnimalTables(animalsColumnRect);
 
-        // add / remove to the stack
-        if (SelectedJob.IsManaged)
-        {
-            if (Widgets.ButtonText(buttonRect, "ColonyManagerRedux.Common.Delete".Translate()))
-            {
-                SelectedJob.Delete();
-                Selected = null;
-                _currentTab = TabList[0].Tab;
-                Refresh();
-                return; // just skip to the next tick to avoid null reference errors.
-            }
-
-            TooltipHandler.TipRegion(
-                buttonRect,
-                "ColonyManagerRedux.Thresholds.DeleteBillTooltip".Translate()
-            );
-        }
-        else
-        {
-            if (Widgets.ButtonText(buttonRect, "ColonyManagerRedux.Common.Manage".Translate()))
-            {
-                SelectedJob.IsManaged = true;
-                _currentTab = TabList[1].Tab;
-                Manager.JobTracker.Add(SelectedJob);
-                Refresh();
-            }
-
-            TooltipHandler.TipRegion(
-                buttonRect,
-                "ColonyManagerRedux.Thresholds.ManageBillTooltip".Translate()
-            );
-        }
+        DrawManageDeleteButton(buttonRect);
     }
 
-    private void DoCountField(ManagerJob_Livestock job, Rect rect, AgeAndSex ageSex)
+    protected override void PostManageJob(ManagerJob_Livestock job) => Tabs.ShowJobList();
+
+    protected override void PostDeleteSelectedJob()
+    {
+        Selected = null;
+        Tabs.ShowAvailable();
+    }
+
+    private void DoCountField(ManagerJob_Livestock job, Rect rect, AgeAndSex ageSex) =>
+        DoCountField(
+            job.TriggerPawnKind.CountTargets,
+            _newCounts,
+            rect,
+            ageSex,
+            $"{job.GetUniqueLoadID()}_Count"
+        );
+
+    internal static void DoCountField(
+        int[] counts,
+        string[] buffers,
+        Rect rect,
+        AgeAndSex ageSex,
+        string controlNamePrefix
+    )
     {
         var ageSexIndex = (int)ageSex;
 
-        if (int.TryParse(_newCounts[ageSexIndex], out var value))
+        if (int.TryParse(buffers[ageSexIndex], out var value))
         {
-            job.TriggerPawnKind.CountTargets[ageSexIndex] = value;
+            counts[ageSexIndex] = value;
         }
         else
         {
             GUI.color = Color.red;
         }
 
-        _newCounts[ageSexIndex] = Widgets.TextField(rect.ContractedBy(1f), _newCounts[ageSexIndex]);
+        buffers[ageSexIndex] = Widgets_TextField.TextField(
+            rect.ContractedBy(1f),
+            buffers[ageSexIndex],
+            $"{controlNamePrefix}_{ageSexIndex}"
+        );
         GUI.color = Color.white;
     }
 
-    private Tab? _currentTab;
-    private List<TabRecord> TabList =>
-        field ??= [
-            new TabRecord(new AvailableTab(this), () => ref _currentTab!),
-            new TabRecord(new CurrentTab(base.DoJobList), () => ref _currentTab!),
-        ];
+    private AvailableAndJobListTabs Tabs => field ??= new(DrawAvailableJobList, base.DoJobList);
 
-    protected override void DoJobList(Rect rect)
-    {
-        rect.yMin += 31f;
+    /// <summary>Shows the job list, in place of the available animals.</summary>
+    internal void ShowJobList() => Tabs.ShowJobList();
 
-        _currentTab ??= TabList[0].Tab;
-
-        using (GUIScope.WidgetGroup(rect))
-        {
-            _currentTab.DoTabContents(rect.AtZero());
-        }
-
-        _ = TabDrawer.DrawTabs(rect, TabList);
-    }
-
-    private sealed class CurrentTab(Action<Rect> doJobList) : Tab
-    {
-        public override string Title => "ColonyManagerRedux.Thresholds.Current".Translate();
-
-        public override void DoTabContents(Rect inRect) => doJobList(inRect);
-    }
-
-    private sealed class AvailableTab(ManagerTab_Livestock managerTab) : Tab
-    {
-        public override string Title => "ColonyManagerRedux.Thresholds.Available".Translate();
-
-        public override void DoTabContents(Rect inRect) => managerTab.DrawAvailableJobList(inRect);
-    }
+    protected override void DoJobList(Rect rect) => Tabs.Draw(rect);
 
     private float DrawAreaRestrictionsSection(ManagerJob_Livestock job, Vector2 pos, float width)
     {
         var start = pos;
 
         // skip for animals that can't be restricted
-        if (job.TriggerPawnKind.pawnKind?.RaceProps.Roamer ?? false)
+        if (job.AnimalsCannotBeRestricted && job.TriggerPawnKind.pawnKind is { } pawnKind)
         {
             var unavailableLabelRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
             unavailableLabelRect.xMin += Margin;
             IlyvionWidgets.Label(
                 unavailableLabelRect,
-                "ColonyManagerRedux.Livestock.DisabledBecauseRoamingAnimal".Translate(
-                    job.TriggerPawnKind.pawnKind.GetLabelPlural().CapitalizeFirst()
+                LanguageData.Livestock.DisabledBecauseRoamingAnimal(
+                    pawnKind.GetLabelPlural().CapitalizeFirst()
                 ),
-                "ColonyManagerRedux.Livestock.DisabledBecauseRoamingAnimalTip".Translate(
-                    job.TriggerPawnKind.pawnKind.GetLabelPlural().CapitalizeFirst()
+                LanguageData.Livestock.DisabledBecauseRoamingAnimalTip(
+                    pawnKind.GetLabelPlural().CapitalizeFirst()
                 ),
                 TextAnchor.MiddleLeft,
                 color: Color.grey
@@ -387,8 +373,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
 
         DrawToggle(
             restrictAreaRect,
-            "ColonyManagerRedux.Livestock.RestrictToArea".Translate(),
-            "ColonyManagerRedux.Livestock.RestrictToArea.Tip".Translate(),
+            LanguageData.Livestock.RestrictToArea.Self,
+            LanguageData.Livestock.RestrictToArea.Tip,
             ref job.RestrictToArea
         );
         pos.y += ListEntryHeight;
@@ -417,7 +403,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             );
             IlyvionWidgets.Label(
                 areaRects[1, 0],
-                "ColonyManagerRedux.Livestock.Adult".Translate(),
+                LanguageData.Livestock.Adult,
                 TextAnchor.MiddleRight,
                 GameFont.Tiny
             );
@@ -426,6 +412,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             job.RestrictArea[0] = AreaAllowedGUI.DoAllowedAreaSelectors(
                 ref areaRects[1, 1],
                 job.RestrictArea[0],
+                AreaPurpose.Animals,
                 2,
                 Manager,
                 0
@@ -433,6 +420,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             job.RestrictArea[1] = AreaAllowedGUI.DoAllowedAreaSelectors(
                 ref areaRects[1, 2],
                 job.RestrictArea[1],
+                AreaPurpose.Animals,
                 2,
                 Manager,
                 0
@@ -445,7 +433,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
 
             IlyvionWidgets.Label(
                 areaRects[2, 0],
-                "ColonyManagerRedux.Livestock.Juvenile".Translate(),
+                LanguageData.Livestock.Juvenile,
                 TextAnchor.MiddleRight,
                 GameFont.Tiny
             );
@@ -453,6 +441,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             job.RestrictArea[2] = AreaAllowedGUI.DoAllowedAreaSelectors(
                 ref areaRects[2, 1],
                 job.RestrictArea[2],
+                AreaPurpose.Animals,
                 2,
                 Manager,
                 0
@@ -460,6 +449,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             job.RestrictArea[3] = AreaAllowedGUI.DoAllowedAreaSelectors(
                 ref areaRects[2, 2],
                 job.RestrictArea[3],
+                AreaPurpose.Animals,
                 2,
                 Manager,
                 0
@@ -490,8 +480,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         {
             DrawToggle(
                 sendToSlaughterAreaRect,
-                "ColonyManagerRedux.Livestock.SendToCullingArea".Translate(),
-                "ColonyManagerRedux.Livestock.SendToCullingArea.Tip".Translate(),
+                LanguageData.Livestock.SendToCullingArea.Self,
+                LanguageData.Livestock.SendToCullingArea.Tip,
                 ref job.SendToCullingArea
             );
 
@@ -501,6 +491,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
                 AreaAllowedGUI.DoAllowedAreaSelectors(
                     ref slaughterAreaRect,
                     ref job.CullingArea,
+                    AreaPurpose.Animals,
                     5,
                     Manager
                 );
@@ -512,8 +503,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             sendToSlaughterAreaRect.xMin += Margin;
             IlyvionWidgets.Label(
                 sendToSlaughterAreaRect,
-                "ColonyManagerRedux.Livestock.SendToCullingArea".Translate(),
-                "ColonyManagerRedux.Livestock.DisabledBecauseCullExcessDisabled".Translate(),
+                LanguageData.Livestock.SendToCullingArea.Self,
+                LanguageData.Livestock.DisabledBecauseCullExcessDisabled,
                 TextAnchor.MiddleLeft,
                 color: Color.grey
             );
@@ -525,8 +516,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             pos.y += ListEntryHeight;
             DrawToggle(
                 sendToMilkingAreaRect,
-                "ColonyManagerRedux.Livestock.SendToMilkingArea".Translate(),
-                "ColonyManagerRedux.Livestock.SendToMilkingArea.Tip".Translate(),
+                LanguageData.Livestock.SendToMilkingArea.Self,
+                LanguageData.Livestock.SendToMilkingArea.Tip,
                 ref job.SendToMilkingArea
             );
 
@@ -536,6 +527,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
                 AreaAllowedGUI.DoAllowedAreaSelectors(
                     ref milkingAreaRect,
                     ref job.MilkArea,
+                    AreaPurpose.Animals,
                     5,
                     Manager
                 );
@@ -549,8 +541,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             pos.y += ListEntryHeight;
             DrawToggle(
                 sendToShearingAreaRect,
-                "ColonyManagerRedux.Livestock.SendToShearingArea".Translate(),
-                "ColonyManagerRedux.Livestock.SendToShearingArea.Tip".Translate(),
+                LanguageData.Livestock.SendToShearingArea.Self,
+                LanguageData.Livestock.SendToShearingArea.Tip,
                 ref job.SendToShearingArea
             );
 
@@ -560,6 +552,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
                 AreaAllowedGUI.DoAllowedAreaSelectors(
                     ref shearingAreaRect,
                     ref job.ShearArea,
+                    AreaPurpose.Animals,
                     5,
                     Manager
                 );
@@ -573,8 +566,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         {
             DrawToggle(
                 sendToTrainingAreaRect,
-                "ColonyManagerRedux.Livestock.SendToTrainingArea".Translate(),
-                "ColonyManagerRedux.Livestock.SendToTrainingArea.Tip".Translate(),
+                LanguageData.Livestock.SendToTrainingArea.Self,
+                LanguageData.Livestock.SendToTrainingArea.Tip,
                 ref job.SendToTrainingArea
             );
 
@@ -584,6 +577,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
                 AreaAllowedGUI.DoAllowedAreaSelectors(
                     ref trainingAreaRect,
                     ref job.TrainingArea,
+                    AreaPurpose.Animals,
                     5,
                     Manager
                 );
@@ -594,8 +588,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             pos.y += ListEntryHeight;
             DrawToggle(
                 sendToTrainedAreaRect,
-                "ColonyManagerRedux.Livestock.SendToTrainedArea".Translate(),
-                "ColonyManagerRedux.Livestock.SendToTrainedArea.Tip".Translate(),
+                LanguageData.Livestock.SendToTrainedArea.Self,
+                LanguageData.Livestock.SendToTrainedArea.Tip,
                 ref job.SendToTrainedArea
             );
             if (job.SendToTrainedArea)
@@ -604,6 +598,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
                 AreaAllowedGUI.DoAllowedAreaSelectors(
                     ref trainedAreaRect,
                     ref job.TrainedArea,
+                    AreaPurpose.Animals,
                     5,
                     Manager
                 );
@@ -615,8 +610,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             sendToTrainingAreaRect.xMin += Margin;
             IlyvionWidgets.Label(
                 sendToTrainingAreaRect,
-                "ColonyManagerRedux.Livestock.SendToTrainingArea".Translate(),
-                "ColonyManagerRedux.Livestock.DisabledBecauseNoTrainingSet".Translate(),
+                LanguageData.Livestock.SendToTrainingArea.Self,
+                LanguageData.Livestock.DisabledBecauseNoTrainingSet,
                 TextAnchor.MiddleLeft,
                 color: Color.grey
             );
@@ -624,8 +619,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             sendToTrainingAreaRect.y += ListEntryHeight;
             IlyvionWidgets.Label(
                 sendToTrainingAreaRect,
-                "ColonyManagerRedux.Livestock.SendToTrainedArea".Translate(),
-                "ColonyManagerRedux.Livestock.DisabledBecauseNoTrainingSet".Translate(),
+                LanguageData.Livestock.SendToTrainedArea.Self,
+                LanguageData.Livestock.DisabledBecauseNoTrainingSet,
                 TextAnchor.MiddleLeft,
                 color: Color.grey
             );
@@ -638,17 +633,9 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
     {
         Widgets.DrawMenuSection(rect);
 
-        // set sizes
-        var viewRect = rect.AtZero();
-
-        viewRect.height = _availablePawnKinds.Count * LargeListEntryHeight;
-        if (viewRect.height > rect.height)
-        {
-            viewRect.width -= GenUI.ScrollBarWidth;
-        }
-
-        Widgets.BeginScrollView(rect, ref _scrollPosition, viewRect);
-        GUI.BeginGroup(viewRect);
+        using var scrollView = GUIScope.ScrollView(rect, _availableScrollViewStatus);
+        scrollView.Height = _availablePawnKinds.Count * LargeListEntryHeight;
+        var viewRect = scrollView.ViewRect;
 
         for (var i = 0; i < _availablePawnKinds.Count; i++)
         {
@@ -657,7 +644,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             // set up rect
             var row = new Rect(0f, LargeListEntryHeight * i, viewRect.width, LargeListEntryHeight);
 
-            if (row.yMax < _scrollPosition.y || row.y > _scrollPosition.y + rect.height)
+            if (scrollView.CanCull(row.height, row.y))
             {
                 continue;
             }
@@ -689,7 +676,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
                 Widgets.DefIcon(upperIconRect, animalDef.RaceProps.meatDef);
                 TooltipHandler.TipRegion(
                     upperIconRect,
-                    "ColonyManagerRedux.Livestock.Yields".Translate(
+                    LanguageData.Livestock.Yields(
                         animalDef.RaceProps.meatDef.LabelCap,
                         estimatedMeatCount
                     )
@@ -705,7 +692,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
                 Widgets.DefIcon(upperIconRect, animalDef.RaceProps.leatherDef);
                 TooltipHandler.TipRegion(
                     upperIconRect,
-                    "ColonyManagerRedux.Livestock.Yields".Translate(
+                    LanguageData.Livestock.Yields(
                         animalDef.RaceProps.leatherDef.LabelCap,
                         estimatedLeatherCount
                     )
@@ -721,7 +708,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
                 Widgets.DefIcon(upperIconRect, milkableProperties.milkDef);
                 TooltipHandler.TipRegion(
                     upperIconRect,
-                    "ColonyManagerRedux.Livestock.YieldsInterval".Translate(
+                    LanguageData.Livestock.YieldsInterval(
                         milkableProperties.milkDef.LabelCap,
                         milkableProperties.milkAmount,
                         milkableProperties.milkIntervalDays
@@ -738,7 +725,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
                 Widgets.DefIcon(upperIconRect, shearableProperties.woolDef);
                 TooltipHandler.TipRegion(
                     upperIconRect,
-                    "ColonyManagerRedux.Livestock.YieldsInterval".Translate(
+                    LanguageData.Livestock.YieldsInterval(
                         shearableProperties.woolDef.LabelCap,
                         shearableProperties.woolAmount,
                         shearableProperties.shearIntervalDays
@@ -815,15 +802,11 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
 
             if (ModsConfig.IdeologyActive)
             {
-                var atLeastOneVenerated = false;
-                var allVenerated = true;
-                foreach (var item in Manager.map.mapPawns.FreeColonistsSpawned)
-                {
-                    var isVenerated =
-                        item.Ideo != null && item.Ideo.IsVeneratedAnimal(animalDef.race);
-                    atLeastOneVenerated |= isVenerated;
-                    allVenerated &= isVenerated;
-                }
+                _venerationCoverage.GetCoverage(
+                    animalDef.race,
+                    out var atLeastOneVenerated,
+                    out var allVenerated
+                );
 
                 if (atLeastOneVenerated)
                 {
@@ -837,10 +820,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
 
                     TooltipHandler.TipRegion(
                         lowerIconRect,
-                        "ColonyManagerRedux.Livestock.VeneratedAnimal.Tip".Translate(
-                            allVenerated
-                                ? "ColonyManagerRedux.Misc.All".Translate()
-                                : "ColonyManagerRedux.Misc.Some".Translate()
+                        LanguageData.Livestock.VeneratedAnimal.Tip(
+                            allVenerated ? LanguageData.Misc.All : LanguageData.Misc.Some
                         )
                     );
                 }
@@ -862,19 +843,52 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
                 labelRect.xMin += SmallIconSize;
             }
 
-            // draw label
-            var label =
-                animalDef.LabelCap
-                + "\n<i>"
-                + "ColonyManagerRedux.Livestock.TameCount".Translate(
-                    animalDef.GetTame(Manager, false).Count()
-                )
+            Widgets.DefIcon(
+                new Rect(
+                    labelRect.xMin + Margin,
+                    row.yMin,
+                    LargeListEntryHeight,
+                    LargeListEntryHeight
+                ),
+                animalDef
+            );
+            labelRect.xMin += Margin + LargeListEntryHeight;
+
+            // draw label, keeping it clear of the icons on the right
+            var textRect = labelRect;
+            textRect.xMax = Math.Min(upperIconRect.x, lowerIconRect.x) + SmallIconSize;
+            var textWidth = textRect.width - (Margin * 2);
+
+            var nameLine = animalDef.LabelCap.Resolve();
+            string countLine =
+                LanguageData.Livestock.TameCount(animalDef.GetTame(Manager, false).Count())
                 + ", "
-                + "ColonyManagerRedux.Livestock.WildCount".Translate(
-                    animalDef.GetWild(Manager).Count()
-                )
-                + ".</i>";
-            IlyvionWidgets.Label(labelRect, label, TextAnchor.MiddleLeft, leftMargin: Margin * 2);
+                + LanguageData.Livestock.WildCount(animalDef.GetWild(Manager).Count())
+                + ".";
+
+            var fullLabel = nameLine + "\n" + countLine;
+            var truncated = false;
+            using (GUIScope.Font(GameFont.Small))
+            {
+                if (!nameLine.Fits(textWidth, out _))
+                {
+                    nameLine = TruncateCached(nameLine, textWidth);
+                    truncated = true;
+                }
+                if (!countLine.Fits(textWidth, out _))
+                {
+                    countLine = TruncateCached(countLine, textWidth);
+                    truncated = true;
+                }
+            }
+
+            IlyvionWidgets.Label(
+                textRect,
+                nameLine + "\n" + countLine.Italic(),
+                truncated ? fullLabel : null,
+                TextAnchor.MiddleLeft,
+                leftMargin: Margin * 2
+            );
 
             // button
             if (Widgets.ButtonInvisible(labelRect))
@@ -883,9 +897,6 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
                 Selected = MakeNewJob(animalDef);
             }
         }
-
-        GUI.EndGroup();
-        Widgets.EndScrollView();
 
         static bool CheckAndReportIfInvalidMeatDef(PawnKindDef def)
         {
@@ -903,12 +914,18 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         }
     }
 
+    /// <summary>
+    /// The rows needed for <paramref name="strategyCount"/> strategies, the first of which has a
+    /// row of its own.
+    /// </summary>
+    internal static int CullingStrategyRows(int strategyCount) =>
+        1 + Mathf.CeilToInt((strategyCount - 1) / (float)EntriesPerRow);
+
     private float DrawCullingSection(ManagerJob_Livestock job, Vector2 pos, float width)
     {
         var start = pos;
 
-        var cullingStrategies = (LivestockCullingStrategy[])
-            Enum.GetValues(typeof(LivestockCullingStrategy));
+        var cullingStrategies = Enum.GetValues<LivestockCullingStrategy>();
 
         var cellWidth = width / EntriesPerRow;
 
@@ -924,8 +941,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             var cullingStrategy = cullingStrategies[i];
             DrawToggle(
                 cellRect,
-                $"ColonyManagerRedux.Livestock.CullingStrategy.{cullingStrategy}".Translate(),
-                $"ColonyManagerRedux.Livestock.CullingStrategy.{cullingStrategy}.Tip".Translate(),
+                LanguageData.Livestock.CullingStrategy.Self(cullingStrategy),
+                LanguageData.Livestock.CullingStrategy.Tip(cullingStrategy),
                 job.CullingStrategy == cullingStrategy,
                 () =>
                 {
@@ -935,7 +952,21 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
                 () => { }
             );
         }
-        pos.y += ListEntryHeight * ((cullingStrategies.Length / EntriesPerRow) + 1);
+        pos.y += ListEntryHeight * CullingStrategyRows(cullingStrategies.Length);
+
+        if (job.CurrentTradeCullingBlocker is { } blocker)
+        {
+            var noteRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
+            noteRect.xMin += Margin;
+            IlyvionWidgets.Label(
+                noteRect,
+                LanguageData.Livestock.TradeCullingBlocker.Self(blocker),
+                LanguageData.Livestock.TradeCullingBlocker.Tip(blocker),
+                TextAnchor.MiddleLeft,
+                color: Resources.Orange
+            );
+            pos.y += ListEntryHeight;
+        }
 
         return pos.y - start.y;
     }
@@ -951,8 +982,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
 
             DrawToggle(
                 cullingOptionRect,
-                "ColonyManagerRedux.Livestock.CullTrained".Translate(),
-                "ColonyManagerRedux.Livestock.CullTrained.Tip".Translate(),
+                LanguageData.Livestock.CullTrained.Self,
+                LanguageData.Livestock.CullTrained.Tip,
                 ref job.CullTrained,
                 font: GameFont.Tiny,
                 wrap: false
@@ -961,8 +992,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
 
             DrawToggle(
                 cullingOptionRect,
-                "ColonyManagerRedux.Livestock.CullPregnant".Translate(),
-                "ColonyManagerRedux.Livestock.CullPregnant.Tip".Translate(),
+                LanguageData.Livestock.CullPregnant.Self,
+                LanguageData.Livestock.CullPregnant.Tip,
                 ref job.CullPregnant,
                 font: GameFont.Tiny,
                 wrap: false
@@ -971,8 +1002,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
 
             DrawToggle(
                 cullingOptionRect,
-                "ColonyManagerRedux.Livestock.CullBonded".Translate(),
-                "ColonyManagerRedux.Livestock.CullBonded.Tip".Translate(),
+                LanguageData.Livestock.CullBonded.Self,
+                LanguageData.Livestock.CullBonded.Tip,
                 ref job.CullBonded,
                 font: GameFont.Tiny,
                 wrap: false
@@ -983,8 +1014,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
 
             DrawToggle(
                 cullingOptionRect,
-                "ColonyManagerRedux.Livestock.AvoidCullingNamed".Translate(),
-                "ColonyManagerRedux.Livestock.AvoidCullingNamed.Tip".Translate(),
+                LanguageData.Livestock.AvoidCullingNamed.Self,
+                LanguageData.Livestock.AvoidCullingNamed.Tip,
                 ref job.AvoidCullingNamed,
                 font: GameFont.Tiny,
                 wrap: false
@@ -995,8 +1026,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             DrawToggle(
                 ref pos,
                 width,
-                "ColonyManagerRedux.Livestock.AvoidCullingMilkable".Translate(),
-                "ColonyManagerRedux.Livestock.AvoidCullingMilkable.Tip".Translate(),
+                LanguageData.Livestock.AvoidCullingMilkable.Self,
+                LanguageData.Livestock.AvoidCullingMilkable.Tip,
                 ref job.AvoidCullingMilkable
             );
 
@@ -1004,7 +1035,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             {
                 IlyvionWidgets.Label(
                     new Rect(pos.x + Margin, pos.y, width, ListEntryHeight),
-                    "ColonyManagerRedux.Livestock.AvoidCullingMilkableThreshold".Translate(
+                    LanguageData.Livestock.AvoidCullingMilkableThreshold(
                         job.AvoidCullingMilkableThreshold.ToString(
                             "0%",
                             CultureInfo.InvariantCulture
@@ -1026,8 +1057,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             DrawToggle(
                 ref pos,
                 width,
-                "ColonyManagerRedux.Livestock.AvoidCullingShearable".Translate(),
-                "ColonyManagerRedux.Livestock.AvoidCullingShearable.Tip".Translate(),
+                LanguageData.Livestock.AvoidCullingShearable.Self,
+                LanguageData.Livestock.AvoidCullingShearable.Tip,
                 ref job.AvoidCullingShearable
             );
 
@@ -1035,7 +1066,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             {
                 IlyvionWidgets.Label(
                     new Rect(pos.x + Margin, pos.y, width, ListEntryHeight),
-                    "ColonyManagerRedux.Livestock.AvoidCullingShearableThreshold".Translate(
+                    LanguageData.Livestock.AvoidCullingShearableThreshold(
                         job.AvoidCullingShearableThreshold.ToString(
                             "0%",
                             CultureInfo.InvariantCulture
@@ -1053,6 +1084,18 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
                 );
                 pos.y += SliderHeight;
             }
+        }
+        else
+        {
+            var disabledLabelRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
+            disabledLabelRect.xMin += Margin;
+            IlyvionWidgets.Label(
+                disabledLabelRect,
+                LanguageData.Livestock.DisabledBecauseCullExcessDisabled,
+                TextAnchor.MiddleLeft,
+                color: Color.grey
+            );
+            pos.y += ListEntryHeight;
         }
 
         return pos.y - start.y;
@@ -1094,8 +1137,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         {
             IlyvionWidgets.Label(
                 rowRect,
-                "ColonyManagerRedux.Livestock.MasterDefault".Translate(),
-                "ColonyManagerRedux.Livestock.MasterDefault.Tip".Translate(),
+                LanguageData.Livestock.MasterDefault.Self,
+                LanguageData.Livestock.MasterDefault.Tip,
                 TextAnchor.MiddleLeft,
                 leftMargin: Margin
             );
@@ -1104,7 +1147,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         {
             IlyvionWidgets.Label(
                 rowRect,
-                "ColonyManagerRedux.Livestock.MasterDefault".Translate(),
+                LanguageData.Livestock.MasterDefault.Self,
                 report.Reason,
                 TextAnchor.MiddleLeft,
                 leftMargin: Margin,
@@ -1130,7 +1173,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             {
                 options.Add(
                     new FloatMenuOption(
-                        $"ColonyManagerRedux.Livestock.MasterMode.{mode}".Translate(),
+                        LanguageData.Livestock.MasterMode(mode),
                         () => job.Masters = mode
                     )
                 );
@@ -1148,7 +1191,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
                 {
                     options.Add(
                         new FloatMenuOption(
-                            "ColonyManagerRedux.Livestock.Master".Translate(
+                            LanguageData.Livestock.Master(
                                 pawn.LabelShort,
                                 pawn.skills.AverageOfRelevantSkillsFor(WorkTypeDefOf.Handling)
                             ),
@@ -1171,7 +1214,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         {
             IlyvionWidgets.Label(
                 rowRect,
-                "ColonyManagerRedux.Livestock.RespectBonds".Translate(),
+                LanguageData.Livestock.RespectBonds.Self,
                 report.Reason,
                 color: Color.grey,
                 leftMargin: Margin
@@ -1181,8 +1224,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         {
             DrawToggle(
                 rowRect,
-                "ColonyManagerRedux.Livestock.RespectBonds".Translate(),
-                "ColonyManagerRedux.Livestock.RespectBonds.Tip".Translate(),
+                LanguageData.Livestock.RespectBonds.Self,
+                LanguageData.Livestock.RespectBonds.Tip,
                 ref job.RespectBonds
             );
         }
@@ -1190,8 +1233,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         {
             IlyvionWidgets.Label(
                 rowRect,
-                "ColonyManagerRedux.Livestock.RespectBonds".Translate(),
-                "ColonyManagerRedux.Livestock.RespectBonds.DisabledBecauseMastersNotSet".Translate(),
+                LanguageData.Livestock.RespectBonds.Self,
+                LanguageData.Livestock.RespectBonds.DisabledBecauseMastersNotSet,
                 color: Color.grey,
                 leftMargin: Margin
             );
@@ -1203,8 +1246,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         {
             DrawToggle(
                 rowRect,
-                "ColonyManagerRedux.Livestock.Follow".Translate(),
-                "ColonyManagerRedux.Livestock.Follow.Tip".Translate(),
+                LanguageData.Livestock.Follow.Self,
+                LanguageData.Livestock.Follow.Tip,
                 ref job.SetFollow
             );
         }
@@ -1212,7 +1255,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         {
             IlyvionWidgets.Label(
                 rowRect,
-                "ColonyManagerRedux.Livestock.Follow".Translate(),
+                LanguageData.Livestock.Follow.Self,
                 report.Reason,
                 color: Color.grey,
                 leftMargin: Margin
@@ -1226,16 +1269,16 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             followRect.width /= 2f;
             DrawToggle(
                 followRect,
-                "ColonyManagerRedux.Livestock.FollowDrafted".Translate(),
-                "ColonyManagerRedux.Livestock.FollowDrafted.Tip".Translate(),
+                LanguageData.Livestock.FollowDrafted.Self,
+                LanguageData.Livestock.FollowDrafted.Tip,
                 ref job.FollowDrafted,
                 font: GameFont.Tiny
             );
             followRect.x += followRect.width;
             DrawToggle(
                 followRect,
-                "ColonyManagerRedux.Livestock.FollowFieldwork".Translate(),
-                "ColonyManagerRedux.Livestock.FollowFieldwork.Tip".Translate(),
+                LanguageData.Livestock.FollowFieldwork.Self,
+                LanguageData.Livestock.FollowFieldwork.Tip,
                 ref job.FollowFieldwork,
                 font: GameFont.Tiny
             );
@@ -1245,14 +1288,11 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         rowRect.y += ListEntryHeight;
         if (report.Accepted)
         {
-            TooltipHandler.TipRegion(
-                rowRect,
-                "ColonyManagerRedux.Livestock.FollowTraining.Tip".Translate()
-            );
+            TooltipHandler.TipRegion(rowRect, LanguageData.Livestock.FollowTraining.Tip);
             DrawToggle(
                 rowRect,
-                "ColonyManagerRedux.Livestock.FollowTraining".Translate(),
-                "ColonyManagerRedux.Livestock.FollowTraining.Tip".Translate(),
+                LanguageData.Livestock.FollowTraining.Self,
+                LanguageData.Livestock.FollowTraining.Tip,
                 ref job.FollowTraining
             );
         }
@@ -1260,7 +1300,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         {
             IlyvionWidgets.Label(
                 rowRect,
-                "ColonyManagerRedux.Livestock.FollowTraining".Translate(),
+                LanguageData.Livestock.FollowTraining.Self,
                 report.Reason,
                 color: Color.grey,
                 leftMargin: Margin
@@ -1272,8 +1312,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             rowRect.y += ListEntryHeight;
             IlyvionWidgets.Label(
                 rowRect,
-                "ColonyManagerRedux.Livestock.MasterTraining".Translate(),
-                "ColonyManagerRedux.Livestock.MasterTraining.Tip".Translate(),
+                LanguageData.Livestock.MasterTraining.Self,
+                LanguageData.Livestock.MasterTraining.Tip,
                 TextAnchor.MiddleLeft,
                 leftMargin: Margin
             );
@@ -1292,7 +1332,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
                 {
                     options.Add(
                         new FloatMenuOption(
-                            $"ColonyManagerRedux.Livestock.MasterMode.{mode}".Translate(),
+                            LanguageData.Livestock.MasterMode(mode),
                             () => job.Trainers = mode
                         )
                     );
@@ -1310,7 +1350,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
                     {
                         options.Add(
                             new FloatMenuOption(
-                                "ColonyManagerRedux.Livestock.Master".Translate(
+                                LanguageData.Livestock.Master(
                                     pawn.LabelShort,
                                     pawn.skills.AverageOfRelevantSkillsFor(WorkTypeDefOf.Handling)
                                 ),
@@ -1337,35 +1377,42 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         DrawToggle(
             ref pos,
             width,
-            "ColonyManagerRedux.Livestock.TameMore".Translate(),
-            "ColonyManagerRedux.Livestock.TameMore.Tip".Translate(),
+            LanguageData.Livestock.TameMore.Self,
+            LanguageData.Livestock.TameMore.Tip,
             ref job.TryTameMore
         );
 
         if (job.TryTameMore)
         {
-            AreaAllowedGUI.DoAllowedAreaSelectors(ref pos, width, ref job.TameArea, 5, Manager);
+            AreaAllowedGUI.DoAllowedAreaSelectors(
+                ref pos,
+                width,
+                ref job.TameArea,
+                AreaPurpose.Any,
+                5,
+                Manager
+            );
             DrawToggle(
                 ref pos,
                 width,
-                "ColonyManagerRedux.InvertArea".Translate(),
-                "ColonyManagerRedux.InvertArea.Tip".Translate(),
+                LanguageData.InvertArea.Self,
+                LanguageData.InvertArea.Tip,
                 ref job.InvertTameArea
             );
 
             DrawToggle(
                 ref pos,
                 width,
-                "ColonyManagerRedux.Livestock.TamePastTargets".Translate(),
-                "ColonyManagerRedux.Livestock.TamePastTargets.Tip".Translate(),
+                LanguageData.Livestock.TamePastTargets.Self,
+                LanguageData.Livestock.TamePastTargets.Tip,
                 ref job.TamePastTargets
             );
             DrawReachabilityToggle(ref pos, width, ref job.ShouldCheckReachable);
             DrawToggle(
                 ref pos,
                 width,
-                "ColonyManagerRedux.Threshold.PathBasedDistance".Translate(),
-                "ColonyManagerRedux.Threshold.PathBasedDistance.Tip".Translate(),
+                LanguageData.Threshold.PathBasedDistance.Self,
+                LanguageData.Threshold.PathBasedDistance.Tip,
                 ref job.UsePathBasedDistance,
                 true
             );
@@ -1374,7 +1421,103 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         return pos.y - start.y;
     }
 
-    private float DrawTargetCountsSection(ManagerJob_Livestock job, Vector2 pos, float width)
+    private float DrawTargetCountsSection(ManagerJob_Livestock job, Vector2 pos, float width) =>
+        DrawAgeSexCountGrid(pos, width, (rect, ageSex) => DoCountField(job, rect, ageSex));
+
+    private float DrawMeatTargetSection(ManagerJob_Livestock job, Vector2 pos, float width)
+    {
+        var start = pos;
+
+        if (job.CullingStrategy != LivestockCullingStrategy.Butcher)
+        {
+            var disabledLabelRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
+            disabledLabelRect.xMin += Margin;
+            IlyvionWidgets.Label(
+                disabledLabelRect,
+                LanguageData.Livestock.DisabledBecauseNotButchering,
+                TextAnchor.MiddleLeft,
+                color: Color.grey
+            );
+            pos.y += ListEntryHeight;
+            return pos.y - start.y;
+        }
+
+        foreach (var meatMode in Enum.GetValues<LivestockMeatMode>())
+        {
+            DrawToggle(
+                ref pos,
+                width,
+                LanguageData.Livestock.MeatMode.Self(meatMode),
+                LanguageData.Livestock.MeatMode.Tip(meatMode),
+                job.MeatMode == meatMode,
+                () => job.MeatMode = meatMode,
+                () => { }
+            );
+        }
+
+        if (job.MeatMode != LivestockMeatMode.Off)
+        {
+            var storedMeat = job.MeatThreshold.CurrentCountLabel;
+            _ = job.MeatInCorpsesCache.DoUpdateIfNeeded();
+            var meatInCorpses = job.MeatInCorpsesCache.CountLabel();
+            _ = job.MeatInSlaughterDesignationsCache.DoUpdateIfNeeded();
+            var meatInDesignations = job.MeatInSlaughterDesignationsCache.CountLabel();
+            var targetLabel = job.MeatThreshold.TargetLabel;
+
+            job.MeatThreshold.DrawTriggerConfig(
+                ref pos,
+                width,
+                ListEntryHeight,
+                LanguageData.Livestock.MeatTarget(
+                    storedMeat,
+                    meatInCorpses,
+                    meatInDesignations,
+                    targetLabel
+                ),
+                LanguageData.Livestock.MeatTargetTooltip(
+                    storedMeat,
+                    meatInCorpses,
+                    meatInDesignations,
+                    targetLabel
+                ),
+                []
+            );
+        }
+
+        if (job.MeatMode == LivestockMeatMode.AlsoSlaughterForMeat)
+        {
+            var labelRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
+            labelRect.xMin += Margin;
+            IlyvionWidgets.Label(
+                labelRect,
+                LanguageData.Livestock.MinimumCounts.Self,
+                LanguageData.Livestock.MinimumCounts.Tip,
+                TextAnchor.MiddleLeft
+            );
+            pos.y += ListEntryHeight;
+
+            pos.y += DrawAgeSexCountGrid(
+                pos,
+                width,
+                (rect, ageSex) =>
+                    DoCountField(
+                        job.MinimumCounts,
+                        _newMinimumCounts,
+                        rect,
+                        ageSex,
+                        $"{job.GetUniqueLoadID()}_MinimumCount"
+                    )
+            );
+        }
+
+        return pos.y - start.y;
+    }
+
+    internal static float DrawAgeSexCountGrid(
+        Vector2 pos,
+        float width,
+        Action<Rect, AgeAndSex> drawField
+    )
     {
         // counts table
         var fifth = width / 5;
@@ -1398,22 +1541,22 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         );
         IlyvionWidgets.Label(
             countRects[1, 0],
-            "ColonyManagerRedux.Livestock.Adult".Translate() + " ",
+            LanguageData.Livestock.Adult + " ",
             TextAnchor.MiddleRight,
             GameFont.Tiny
         );
         IlyvionWidgets.Label(
             countRects[2, 0],
-            "ColonyManagerRedux.Livestock.Juvenile".Translate() + " ",
+            LanguageData.Livestock.Juvenile + " ",
             TextAnchor.MiddleRight,
             GameFont.Tiny
         );
 
         // fields
-        DoCountField(job, countRects[1, 1], AgeAndSex.AdultFemale);
-        DoCountField(job, countRects[1, 2], AgeAndSex.AdultMale);
-        DoCountField(job, countRects[2, 1], AgeAndSex.JuvenileFemale);
-        DoCountField(job, countRects[2, 2], AgeAndSex.JuvenileMale);
+        drawField(countRects[1, 1], AgeAndSex.AdultFemale);
+        drawField(countRects[1, 2], AgeAndSex.AdultMale);
+        drawField(countRects[2, 1], AgeAndSex.JuvenileFemale);
+        drawField(countRects[2, 2], AgeAndSex.JuvenileMale);
 
         return 3 * ListEntryHeight;
     }
@@ -1431,8 +1574,8 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         var unassignTrainingRect = new Rect(pos.x, pos.y + height, width, ListEntryHeight);
         DrawToggle(
             unassignTrainingRect,
-            "ColonyManagerRedux.Livestock.UnassignTraining".Translate(),
-            "ColonyManagerRedux.Livestock.UnassignTraining.Tip".Translate(),
+            LanguageData.Livestock.UnassignTraining.Self,
+            LanguageData.Livestock.UnassignTraining.Tip,
             ref job.Training.UnassignTraining
         );
         height += ListEntryHeight;
@@ -1440,11 +1583,116 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         var trainYoungRect = new Rect(pos.x, pos.y + height, width, ListEntryHeight);
         DrawToggle(
             trainYoungRect,
-            "ColonyManagerRedux.Livestock.TrainYoung".Translate(),
-            "ColonyManagerRedux.Livestock.TrainYoung.Tip".Translate(),
+            LanguageData.Livestock.TrainYoung.Self,
+            LanguageData.Livestock.TrainYoung.Tip,
             ref job.Training.TrainYoung
         );
         height += ListEntryHeight;
+
+        var limitRect = new Rect(pos.x, pos.y + height, width, ListEntryHeight);
+        var limitFieldWidth = 60f;
+        var limitToggleRect = new Rect(
+            limitRect.x,
+            limitRect.y,
+            job.Training.LimitAnimals ? width - limitFieldWidth - Margin : width,
+            ListEntryHeight
+        );
+        DrawToggle(
+            limitToggleRect,
+            LanguageData.Livestock.LimitTrainedAnimals.Self,
+            LanguageData.Livestock.LimitTrainedAnimals.Tip,
+            ref job.Training.LimitAnimals
+        );
+        if (job.Training.LimitAnimals)
+        {
+            var fieldRect = new Rect(
+                limitRect.xMax - limitFieldWidth,
+                limitRect.y,
+                limitFieldWidth,
+                ListEntryHeight
+            ).ContractedBy(1f);
+            var limit = job.Training.AnimalLimit;
+            Widgets.TextFieldNumeric(fieldRect, ref limit, ref _trainingLimitBuffer, 0f, 9999f);
+            job.Training.AnimalLimit = limit;
+        }
+        height += ListEntryHeight;
+
+        if (job.Training.LimitAnimals)
+        {
+            var priorityRect = new Rect(pos.x, pos.y + height, width, ListEntryHeight);
+            var labelRect = new Rect(priorityRect) { width = priorityRect.width / 2f };
+            var buttonRect = new Rect(priorityRect)
+            {
+                x = priorityRect.x + labelRect.width,
+                width = priorityRect.width - labelRect.width,
+            };
+            IlyvionWidgets.Label(
+                labelRect,
+                LanguageData.Livestock.TrainingPriority.Self,
+                LanguageData.Livestock.TrainingPriority.Tip,
+                TextAnchor.MiddleLeft
+            );
+            if (
+                Widgets.ButtonText(
+                    buttonRect,
+                    LanguageData.Livestock.TrainingPriority.Of(job.Training.Priority)
+                )
+            )
+            {
+                Find.WindowStack.Add(
+                    new FloatMenu([
+                        .. Enum.GetValues<TrainingPriority>()
+                            .Select(priority => new FloatMenuOption(
+                                LanguageData.Livestock.TrainingPriority.Of(priority),
+                                () => job.Training.Priority = priority
+                            )),
+                    ])
+                );
+            }
+            height += ListEntryHeight;
+
+            var halfWidth = (width - Margin) / 2f;
+            DrawToggle(
+                new Rect(pos.x, pos.y + height, halfWidth, ListEntryHeight),
+                LanguageData.Livestock.PrioritizeNamed.Self,
+                LanguageData.Livestock.PrioritizeNamed.Tip,
+                ref job.Training.PrioritizeNamed
+            );
+            DrawToggle(
+                new Rect(pos.x + halfWidth + Margin, pos.y + height, halfWidth, ListEntryHeight),
+                LanguageData.Livestock.PrioritizeBonded.Self,
+                LanguageData.Livestock.PrioritizeBonded.Tip,
+                ref job.Training.PrioritizeBonded
+            );
+            height += ListEntryHeight;
+
+            DrawToggle(
+                new Rect(pos.x, pos.y + height, width, ListEntryHeight),
+                LanguageData.Livestock.IgnoreNearingEndOfLife.Self,
+                LanguageData.Livestock.IgnoreNearingEndOfLife.Tip,
+                ref job.Training.IgnoreNearingEndOfLife
+            );
+            height += ListEntryHeight;
+
+            if (job.Training.IgnoreNearingEndOfLife)
+            {
+                IlyvionWidgets.Label(
+                    new Rect(pos.x + Margin, pos.y + height, width, ListEntryHeight),
+                    LanguageData.Livestock.EndOfLifeThreshold(
+                        job.Training.EndOfLifeThreshold.ToString("0%", CultureInfo.InvariantCulture)
+                    )
+                );
+                height += ListEntryHeight;
+
+                job.Training.EndOfLifeThreshold = Widgets.HorizontalSlider(
+                    new Rect(pos.x, pos.y + height, width, SliderHeight),
+                    job.Training.EndOfLifeThreshold,
+                    0.1f,
+                    1f
+                );
+                height += SliderHeight;
+            }
+        }
 
         return height;
     }
@@ -1463,9 +1711,9 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         ).RoundToInt();
         IlyvionWidgets.Label(
             headerRect,
-            "ColonyManagerRedux.Livestock.AnimalsHeader"
-                .Translate(
-                    "ColonyManagerRedux.Livestock.Tame".Translate(),
+            LanguageData
+                .Livestock.AnimalsHeader(
+                    LanguageData.Livestock.Tame,
                     SelectedJob!.TriggerPawnKind.pawnKind?.GetLabelPlural()
                         ?? SelectedJob!.TriggerPawnKind.ExpectedPawnKindName
                 )
@@ -1489,9 +1737,9 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         ).RoundToInt();
         IlyvionWidgets.Label(
             headerRect,
-            "ColonyManagerRedux.Livestock.AnimalsHeader"
-                .Translate(
-                    "ColonyManagerRedux.Livestock.Wild".Translate(),
+            LanguageData
+                .Livestock.AnimalsHeader(
+                    LanguageData.Livestock.Wild,
                     SelectedJob.TriggerPawnKind.pawnKind?.GetLabelPlural()
                         ?? SelectedJob!.TriggerPawnKind.ExpectedPawnKindName
                 )
@@ -1511,7 +1759,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         DrawAnimalTable(
             rect,
             ref animalsTameTable,
-            "ColonyManagerRedux.Livestock.Tame".Translate(),
+            LanguageData.Livestock.Tame,
             p => p.GetTame(Manager)
         );
 
@@ -1519,7 +1767,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         DrawAnimalTable(
             rect,
             ref animalsWildTable,
-            "ColonyManagerRedux.Livestock.Wild".Translate(),
+            LanguageData.Livestock.Wild,
             p => p.GetWild(Manager)
         );
 
@@ -1549,7 +1797,7 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
             var pawnKind = SelectedJob!.TriggerPawnKind.pawnKind;
             IlyvionWidgets.Label(
                 rect,
-                "ColonyManagerRedux.Livestock.NoAnimals".Translate(
+                LanguageData.Livestock.NoAnimals(
                     type,
                     pawnKind?.GetLabelPlural() ?? SelectedJob!.TriggerPawnKind.ExpectedPawnKindName
                 ),
@@ -1567,18 +1815,34 @@ internal sealed partial class ManagerTab_Livestock(Manager manager)
         // concatenate lists of animals on biome and animals in colony.
         _availablePawnKinds.Clear();
         _availablePawnKinds.AddRange(
-            Manager
-                .map.Biome.AllWildAnimals.Concat(
-                    Manager
-                        .map.mapPawns.AllPawns.Where(p => p.RaceProps.Animal)
-                        .Select(p => p.kindDef)
-                )
-                // get distinct pawnkinds from the merges
-                .Distinct()
-                // remove already managed pawnkinds
-                .Where(pk => !currentJobs.Select(job => job.TriggerPawnKind.pawnKind).Contains(pk))
-                // order by label
-                .OrderBy(def => def.LabelCap.RawText)
+            AvailableKinds(
+                Manager.map.Biome.AllWildAnimals,
+                Manager.map.mapPawns.AllPawns.Where(p => p.RaceProps.Animal).Select(p => p.kindDef),
+                currentJobs.Select(job => job.TriggerPawnKind.pawnKind),
+                def => def.LabelCap.RawText
+            )
         );
+    }
+
+    /// <summary>
+    /// The kinds to offer for a new livestock job: the wild and colony kinds, each once, minus
+    /// the already <paramref name="managed"/> ones, ordered by label ignoring case.
+    /// </summary>
+    internal static List<T> AvailableKinds<T>(
+        IEnumerable<T> wild,
+        IEnumerable<T> colony,
+        IEnumerable<T?> managed,
+        Func<T, string> label
+    )
+        where T : class
+    {
+        var managedSet = managed.ToHashSet();
+        return
+        [
+            .. wild.Concat(colony)
+                .Distinct()
+                .Where(kind => !managedSet.Contains(kind))
+                .OrderBy(label, StringComparer.OrdinalIgnoreCase),
+        ];
     }
 }

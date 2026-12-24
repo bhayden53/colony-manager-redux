@@ -1,7 +1,8 @@
 ﻿// ManagerTab_Power.cs
 // Copyright Karel Kroeze, 2020-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
+using ilyvion.Laboratory.UI;
 using static ColonyManagerRedux.Constants;
 
 namespace ColonyManagerRedux.Managers;
@@ -10,11 +11,11 @@ namespace ColonyManagerRedux.Managers;
 internal sealed class ManagerTab_Power(Manager manager)
     : ManagerTab<ManagerJob_Power, ManagerSettings_Power>(manager)
 {
-    private Vector2 _consumptionScrollPos = Vector2.zero;
+    private readonly ScrollViewStatus _consumptionScrollViewStatus = new();
 
-    private Vector2 _overallScrollPos = Vector2.zero;
+    private readonly ScrollViewStatus _overallScrollViewStatus = new();
 
-    private Vector2 _productionScrollPos = Vector2.zero;
+    private readonly ScrollViewStatus _productionScrollViewStatus = new();
 
     private readonly DetailedLegendRenderer _detailedLegendRendererTrading = new()
     {
@@ -30,32 +31,29 @@ internal sealed class ManagerTab_Power(Manager manager)
     };
 
     public override string DisabledReason =>
-        !ResearchedFinished ? (string)"ColonyManagerRedux.Energy.NotResearched".Translate()
-        : !SelectedJob.AnyPoweredStationOnline
-            ? (string)"ColonyManagerRedux.Energy.NoPoweredStation".Translate()
+        !ResearchedFinished ? (string)LanguageData.Energy.NotResearched
+        : !SelectedJob.AnyPoweredStationOnline ? (string)LanguageData.Energy.NoPoweredStation
         : !ColonyManagerReduxMod.Settings.RecordHistoricalData
-            ? (string)"ColonyManagerRedux.Energy.RecordHistoricalDataDisabled".Translate()
+            ? (string)LanguageData.Energy.RecordHistoricalDataDisabled
         : "Not sure. It should be enabled? Send a bug report.";
 
-    private new ManagerJob_Power SelectedJob
+    internal new ManagerJob_Power SelectedJob
     {
         get
         {
-            if (base.SelectedJob == null && ResearchedFinished)
+            // A gravship landing can replace the selected job.
+            if (
+                (base.SelectedJob is not { } selected || !Manager.JobTracker.HasJob(selected))
+                && ResearchedFinished
+            )
             {
                 var job = Manager.JobTracker.JobsOfType<ManagerJob_Power>().SingleOrDefault();
                 if (job == null)
                 {
-                    ColonyManagerReduxMod.Instance.LogMessage(
+                    ColonyManagerReduxMod.Instance.LogVerboseMessage(
                         "No power job found, creating a new one. This is expected if you just researched Power Management."
                     );
-                    job = Manager.NewJob<ManagerJob_Power>(Def);
-                    Manager.JobTracker.Add(job);
-                    job.IsManaged = true;
-                    job.IsSuspended = ShouldStartSuspended(
-                        ManagerSettings.AutoSuspendOnNonHomeMaps,
-                        Manager.map.IsPlayerHome
-                    );
+                    job = AddAutoCreatedJob(Manager, Def, ManagerSettings.AutoSuspendOnNonHomeMaps);
                     Selected = job;
                 }
                 else
@@ -78,6 +76,27 @@ internal sealed class ManagerTab_Power(Manager manager)
     public static bool ResearchedFinished => ManagerResearchProjectDefOf.PowerManagement.IsFinished;
 
     /// <summary>
+    /// Creates the map's Power job, adds it to <paramref name="manager"/>'s tracker and marks it
+    /// as auto-created.
+    /// </summary>
+    internal static ManagerJob_Power AddAutoCreatedJob(
+        Manager manager,
+        ManagerDef def,
+        bool autoSuspendOnNonHomeMaps
+    )
+    {
+        var job = manager.NewJob<ManagerJob_Power>(def);
+        manager.JobTracker.Add(job);
+        job.IsManaged = true;
+        job.IsSuspended = ShouldStartSuspended(
+            autoSuspendOnNonHomeMaps,
+            MapIsActuallyPlayerHome(manager.map)
+        );
+        job.AutoCreated = true;
+        return job;
+    }
+
+    /// <summary>
     /// Pure decision behind whether a newly auto-created Power job should start out suspended:
     /// only suspend it when the setting is enabled and the map isn't one of the player's home
     /// colony maps - see GitHub issue #18 (players getting nagged by the Power job's alerts on
@@ -88,32 +107,61 @@ internal sealed class ManagerTab_Power(Manager manager)
         bool mapIsPlayerHome
     ) => autoSuspendOnNonHomeMaps && !mapIsPlayerHome;
 
+    /// <summary>
+    /// Pure decision behind <see cref="MapIsActuallyPlayerHome(Map)"/>: a map counts as a real player
+    /// home if the player owns a settleable world object there, or - as a fallback for a map
+    /// whose world object doesn't reflect that yet - the player's grav engine is physically on
+    /// it. Kept separate so it's unit-testable without live <see cref="Map"/>/GravshipUtility types.
+    /// </summary>
+    internal static bool MapIsActuallyPlayerHome(
+        bool hasPlayerOwnedHomeMapParent,
+        bool playerHasGravEngineOnMap
+    ) => hasPlayerOwnedHomeMapParent || playerHasGravEngineOnMap;
+
+    /// <summary>
+    /// Whether <paramref name="map"/> is a real player home, as opposed to
+    /// <see cref="Map.IsPlayerHome"/>, which unconditionally reports <c>true</c> for any map
+    /// that was ever generated as part of a gravship landing (<c>Map.wasSpawnedViaGravShipLanding</c>)
+    /// - including a hostile event/quest site the gravship merely landed on or was diverted to,
+    /// not just maps the player actually settled.
+    /// </summary>
+    internal static bool MapIsActuallyPlayerHome(Map map) =>
+#if !v1_5
+        MapIsActuallyPlayerHome(
+            map.Parent != null
+                && map.Parent.Faction == Faction.OfPlayer
+                && map.Parent.def.canBePlayerHome,
+            GravshipUtility.PlayerHasGravEngine(map)
+        );
+#else
+        map.IsPlayerHome;
+#endif
+
     public static void OnPowerResearchedFinished()
     {
         foreach (var map in Find.Maps)
         {
-            var tab = Manager.For(map).Tabs.OfType<ManagerTab_Power>().First();
+            var tab = Manager.For(map).Tabs.OfType<ManagerTab_Power>().FirstOrDefault();
+            if (tab == null)
+            {
+                continue;
+            }
             _ = tab.SelectedJob; // Ensure the job is created if it doesn't already exist.
         }
     }
 
     protected override void DoTabContents(Rect canvas)
     {
-        if (!Enabled)
-        {
-            MainTabWindow_Manager.GoTo(MainTabWindow_Manager.DefaultTab);
-        }
-
         // set up rects
         var overviewRect = new Rect(0f, 0f, canvas.width, 150f);
-        var consumtionRect = new Rect(
+        var consumptionRect = new Rect(
             0f,
             overviewRect.height + Margin,
             (canvas.width - Margin) / 2f,
             canvas.height - overviewRect.height - Margin
         );
         var productionRect = new Rect(
-            consumtionRect.xMax + Margin,
+            consumptionRect.xMax + Margin,
             overviewRect.height + Margin,
             (canvas.width - Margin) / 2f,
             canvas.height - overviewRect.height - Margin
@@ -121,28 +169,14 @@ internal sealed class ManagerTab_Power(Manager manager)
 
         // draw area BG's
         Widgets.DrawMenuSection(overviewRect);
-        Widgets.DrawMenuSection(consumtionRect);
+        Widgets.DrawMenuSection(consumptionRect);
         Widgets.DrawMenuSection(productionRect);
 
         // draw contents
         DrawOverview(overviewRect);
-        DrawConsumption(consumtionRect);
+        DrawConsumption(consumptionRect);
         DrawProduction(productionRect);
     }
-
-    public override void PreOpen()
-    {
-        base.PreOpen();
-
-        // close this tab if it was selected but no longer available
-        if (!SelectedJob.AnyPoweredStationOnline && MainTabWindow_Manager.CurrentTab == this)
-        {
-            MainTabWindow_Manager.GoTo(MainTabWindow_Manager.DefaultTab);
-            return;
-        }
-    }
-
-    public override void Tick() => base.Tick();
 
     private void DrawConsumption(Rect canvas)
     {
@@ -163,13 +197,13 @@ internal sealed class ManagerTab_Power(Manager manager)
         var tradingHistory = SelectedJob.tradingHistory;
 
         // draw the plot
-        tradingHistory.DrawPlot(plotRect, negativeOnly: true);
+        DrawPlotWithCopyOnlyOptions(tradingHistory, plotRect, negativeOnly: true);
 
         // draw the detailed legend
         _detailedLegendRendererTrading.DrawDetailedLegend(
             tradingHistory,
             legendRect,
-            ref _consumptionScrollPos,
+            _consumptionScrollViewStatus,
             null,
             false,
             true
@@ -202,17 +236,15 @@ internal sealed class ManagerTab_Power(Manager manager)
         var tradingHistory = SelectedJob.tradingHistory;
 
         // draw the plot
-        overallHistory.DrawOptions = false;
         overallHistory.DrawInlineLegend = false;
-        overallHistory.DrawPlot(plotRect);
-        overallHistory.DrawOptions = true;
+        DrawPlotWithCopyOnlyOptions(overallHistory, plotRect);
         overallHistory.DrawInlineLegend = true;
 
         // draw the detailed legend
         _detailedLegendRendererOverall.DrawDetailedLegend(
             overallHistory,
             legendRect,
-            ref _overallScrollPos,
+            _overallScrollViewStatus,
             null
         );
 
@@ -221,31 +253,25 @@ internal sealed class ManagerTab_Power(Manager manager)
 
         // label
         Text.Anchor = TextAnchor.MiddleLeft;
-        var labelTextSize = Text.CalcSize(
-            "ColonyManagerRedux.Energy.PeriodShown".Translate() + ":"
-        );
-        Widgets.Label(periodRect, "ColonyManagerRedux.Energy.PeriodShown".Translate() + ":");
+        var labelTextSize = Text.CalcSize(LanguageData.Energy.PeriodShown + ":");
+        Widgets.Label(periodRect, LanguageData.Energy.PeriodShown + ":");
 
         var buttonTextSize = Text.CalcSize(
-            $"ColonyManagerRedux.History.PeriodShown.{overallHistory.PeriodShown}"
-                .Translate()
-                .CapitalizeFirst()
+            LanguageData.History.PeriodShown(overallHistory.PeriodShown).CapitalizeFirst()
         );
         periodRect.xMin += Margin + labelTextSize.x;
         periodRect.yMin += (periodRect.height - 30f) / 2;
         periodRect.width = buttonTextSize.x + LargeIconSize;
         periodRect.height = 30f;
 
-        var tooltip = "ColonyManagerRedux.Energy.PeriodShownTooltip".Translate(
-            $"ColonyManagerRedux.History.PeriodShown.{overallHistory.PeriodShown}".Translate()
+        var tooltip = LanguageData.Energy.PeriodShownTooltip(
+            LanguageData.History.PeriodShown(overallHistory.PeriodShown)
         );
         TooltipHandler.TipRegion(periodRect, tooltip);
         if (
             Widgets.ButtonText(
                 periodRect,
-                $"ColonyManagerRedux.History.PeriodShown.{overallHistory.PeriodShown}"
-                    .Translate()
-                    .CapitalizeFirst()
+                LanguageData.History.PeriodShown(overallHistory.PeriodShown).CapitalizeFirst()
             )
         )
         {
@@ -255,9 +281,7 @@ internal sealed class ManagerTab_Power(Manager manager)
                 var period = History.Periods[i];
                 periodOptions.Add(
                     new FloatMenuOption(
-                        $"ColonyManagerRedux.History.PeriodShown.{period}"
-                            .Translate()
-                            .CapitalizeFirst(),
+                        LanguageData.History.PeriodShown(period).CapitalizeFirst(),
                         delegate
                         {
                             overallHistory.PeriodShown = period;
@@ -290,25 +314,48 @@ internal sealed class ManagerTab_Power(Manager manager)
         var tradingHistory = SelectedJob.tradingHistory;
 
         // draw the plot
-        tradingHistory.DrawPlot(plotRect, positiveOnly: true);
+        DrawPlotWithCopyOnlyOptions(tradingHistory, plotRect, positiveOnly: true);
 
         // draw the detailed legend
         _detailedLegendRendererTrading.MaxPerChapter = false;
         _detailedLegendRendererTrading.DrawDetailedLegend(
             tradingHistory,
             legendRect,
-            ref _productionScrollPos,
+            _productionScrollViewStatus,
             null,
             true
         );
     }
 
+    /// <summary>
+    /// Draws <paramref name="history"/>'s plot with an options menu that only copies its values
+    /// as CSV, since this tab picks the period with its own button.
+    /// </summary>
+    private static void DrawPlotWithCopyOnlyOptions(
+        History history,
+        Rect plotRect,
+        bool positiveOnly = false,
+        bool negativeOnly = false
+    )
+    {
+        var drawOptions = history.DrawOptions;
+        history.DrawOptions = true;
+        history.CopyOnlyOptions = true;
+        try
+        {
+            history.DrawPlot(plotRect, positiveOnly, negativeOnly);
+        }
+        finally
+        {
+            history.DrawOptions = drawOptions;
+            history.CopyOnlyOptions = false;
+        }
+    }
+
     public override string GetSubLabel(ManagerJob job)
     {
         var powerJob = (ManagerJob_Power)job;
-        return string.Format(
-            CultureInfo.InvariantCulture,
-            "{0} producers, {1} consumers, {2} batteries",
+        return LanguageData.Energy.SubLabel(
             powerJob.ProducerCount,
             powerJob.ConsumerCount,
             powerJob.BatteryCount

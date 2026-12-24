@@ -1,6 +1,6 @@
 ﻿// Widgets_Section.cs
 // Copyright Karel Kroeze, 2018-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 using ilyvion.Laboratory.Extensions;
 using ilyvion.Laboratory.UI;
@@ -14,9 +14,8 @@ namespace ColonyManagerRedux;
 [HotSwappable]
 public static class Widgets_Section
 {
-    private static readonly Dictionary<string, float> _columnHeights = [];
-    private static readonly Dictionary<string, Vector2> _columnScrollPositions = [];
-    private static readonly Dictionary<string, float> _columnViewportHeights = [];
+    private static readonly Dictionary<string, ScrollViewStatus> _columnScrollViewStatuses = [];
+    private static ScrollViewScope? _activeColumnScrollView;
     private static string? _activeColumnIdentifier;
 
     private static readonly Dictionary<int, float> _heights = [];
@@ -35,27 +34,24 @@ public static class Widgets_Section
         out float width
     )
     {
-        var height = GetHeight(identifier);
-        var scrollPosition = GetScrollPosition(identifier);
-        var outRect = canvas.ContractedBy(Margin).RoundToInt();
-        _columnViewportHeights[identifier] = outRect.height;
-        _activeColumnIdentifier = identifier;
-        var viewRect = new Rect(outRect.xMin, outRect.yMin, outRect.width, height);
-        if (viewRect.height > outRect.height)
+        if (!_columnScrollViewStatuses.TryGetValue(identifier, out var scrollViewStatus))
         {
-            viewRect.width -= GenUI.ScrollBarWidth + (Margin / 2f);
+            scrollViewStatus = new();
+            _columnScrollViewStatuses[identifier] = scrollViewStatus;
         }
 
-        viewRect = viewRect.RoundToInt();
-
-        Widgets.BeginScrollView(outRect, ref scrollPosition, viewRect);
-        GUI.BeginGroup(viewRect);
-        viewRect = viewRect.AtZero();
+        var outRect = canvas.ContractedBy(Margin).RoundToInt();
+        var scrollView = GUIScope.ScrollView(outRect, scrollViewStatus);
+        _activeColumnScrollView = scrollView;
+        _activeColumnIdentifier = identifier;
 
         position = Vector2.zero;
-        width = viewRect.width;
-
-        _columnScrollPositions[identifier] = scrollPosition;
+        width = scrollView.ViewRect.width;
+        if (width < outRect.width)
+        {
+            // Leave a gap between the content and the scroll bar.
+            width -= Margin / 2f;
+        }
     }
 
     /// <summary>
@@ -65,10 +61,24 @@ public static class Widgets_Section
     /// <param name="position">The final position after drawing.</param>
     public static void EndSectionColumn(string identifier, Vector2 position)
     {
-        GUI.EndGroup();
-        Widgets.EndScrollView();
+        if (_activeColumnScrollView is not ScrollViewScope scrollView)
+        {
+            ColonyManagerReduxMod.Instance.LogError(
+                $"EndSectionColumn(\"{identifier}\") called without an active section column."
+            );
+            return;
+        }
+        if (identifier != _activeColumnIdentifier)
+        {
+            ColonyManagerReduxMod.Instance.LogError(
+                $"EndSectionColumn(\"{identifier}\") called while section column "
+                    + $"\"{_activeColumnIdentifier}\" is active."
+            );
+        }
 
-        _columnHeights[identifier] = position.y;
+        scrollView.Height = position.y;
+        scrollView.Dispose();
+        _activeColumnScrollView = null;
         _activeColumnIdentifier = null;
     }
 
@@ -82,18 +92,9 @@ public static class Widgets_Section
     /// <param name="entryY">The entry's y position, in the same space as the position passed to
     /// a section's drawer function.</param>
     /// <param name="entryHeight">The entry's height.</param>
-    public static bool CanCull(float entryY, float entryHeight)
-    {
-        if (_activeColumnIdentifier is not string identifier)
-        {
-            return false;
-        }
-
-        var scrollPosition = _columnScrollPositions[identifier];
-        var viewportHeight = _columnViewportHeights[identifier];
-        return entryY + entryHeight < scrollPosition.y
-            || entryY > scrollPosition.y + viewportHeight;
-    }
+    public static bool CanCull(float entryY, float entryHeight) =>
+        _activeColumnScrollView is ScrollViewScope scrollView
+        && scrollView.CanCull(entryHeight, entryY);
 
     /// <summary>
     /// Draws a section with a header and content using a generic data source.
@@ -114,20 +115,17 @@ public static class Widgets_Section
         int id = 0
     )
     {
-        if (drawerFunc == null)
-        {
-            throw new ArgumentNullException(nameof(drawerFunc));
-        }
+        ArgumentNullException.ThrowIfNull(drawerFunc);
 
         if (id == 0 && Utilities.IsLikelyAnonymous(drawerFunc))
         {
             ColonyManagerReduxMod.Instance.LogWarning(
                 $"Section drawerFunc seems to be an anonymous function; not providing a manual value for id "
                     + "may lead to unexpected behavior as these don't have a stable hash value. "
-                    + $"Auto-generated id for {drawerFunc.Method.Name} is {drawerFunc.GetHashCode()}"
+                    + $"Auto-generated id for {drawerFunc.Method.Name} is {Utilities.GetDelegateId(drawerFunc)}"
             );
         }
-        id = id != 0 ? id : drawerFunc.GetHashCode();
+        id = id != 0 ? id : Utilities.GetDelegateId(drawerFunc);
         Section(ref position, width, (p, w) => drawerFunc(data, p, w), header, id);
     }
 
@@ -147,10 +145,7 @@ public static class Widgets_Section
         int id = 0
     )
     {
-        if (drawerFunc == null)
-        {
-            throw new ArgumentNullException(nameof(drawerFunc));
-        }
+        ArgumentNullException.ThrowIfNull(drawerFunc);
 
         var hasHeader = !header.NullOrEmpty();
         if (id == 0 && Utilities.IsLikelyAnonymous(drawerFunc))
@@ -158,10 +153,10 @@ public static class Widgets_Section
             ColonyManagerReduxMod.Instance.LogWarning(
                 $"Section drawerFunc seems to be an anonymous function; not providing a manual value for id "
                     + "may lead to unexpected behavior as these don't have a stable hash value. "
-                    + $"Auto-generated id for {drawerFunc.Method.Name} is {drawerFunc.GetHashCode()}"
+                    + $"Auto-generated id for {drawerFunc.Method.Name} is {Utilities.GetDelegateId(drawerFunc)}"
             );
         }
-        id = id != 0 ? id : drawerFunc.GetHashCode();
+        id = id != 0 ? id : Utilities.GetDelegateId(drawerFunc);
 
         // header
         if (hasHeader)
@@ -199,33 +194,9 @@ public static class Widgets_Section
         _heights[id] = height;
     }
 
-    private static float GetHeight(string identifier)
-    {
-        if (_columnHeights.TryGetValue(identifier, out var height))
-        {
-            return height;
-        }
-
-        height = 0f;
-        _columnHeights[identifier] = height;
-        return height;
-    }
-
     private static float GetHeight(int id)
     {
         _ = _heights.TryGetValue(id, out var height);
         return height;
-    }
-
-    private static Vector2 GetScrollPosition(string identifier)
-    {
-        if (_columnScrollPositions.TryGetValue(identifier, out var scrollposition))
-        {
-            return scrollposition;
-        }
-
-        scrollposition = Vector2.zero;
-        _columnScrollPositions[identifier] = scrollposition;
-        return scrollposition;
     }
 }

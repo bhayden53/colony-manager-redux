@@ -1,5 +1,6 @@
 ﻿// Calendar.cs
 // Copyright Karel Kroeze, 2019-2020
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 namespace ColonyManagerRedux;
 
@@ -22,10 +23,7 @@ internal static class Calendar
 
     public static void Draw(Rect canvas, Color color, CalendarMarker[] markers)
     {
-        if (markers == null)
-        {
-            throw new ArgumentNullException(nameof(markers));
-        }
+        ArgumentNullException.ThrowIfNull(markers);
 
         var days = markers.NullOrEmpty()
             ? GenDate.DaysPerTwelfth

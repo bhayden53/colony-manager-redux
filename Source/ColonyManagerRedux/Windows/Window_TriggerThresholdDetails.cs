@@ -1,6 +1,8 @@
 ﻿// Window_TriggerThresholdDetails.cs
 // Copyright Karel Kroeze, 2017-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
+
+using ilyvion.Laboratory.UI;
 
 namespace ColonyManagerRedux;
 
@@ -23,18 +25,7 @@ public class WindowTriggerThresholdDetails(Trigger_Threshold trigger) : Window
     /// <inheritdoc/>
     public override void DoWindowContents(Rect inRect)
     {
-        var zoneRectRows = Math.Min(
-            (int)
-                Math.Ceiling(
-                    (double)(
-                        _trigger
-                            .Job.Manager.map.zoneManager.AllZones.OfType<Zone_Stockpile>()
-                            .Count() + 1
-                    ) / StockpileGUI.StockPilesPerRow
-                ),
-            3
-        );
-        var zoneRectHeight = zoneRectRows * Constants.ListEntryHeight;
+        var zoneRectHeight = StockpileGUI.SelectorsHeight(_trigger.Job.Manager.map);
 
         // set up rects
         var filterRect = new Rect(inRect.ContractedBy(6f));
@@ -48,7 +39,7 @@ public class WindowTriggerThresholdDetails(Trigger_Threshold trigger) : Window
         var buttonRect = new Rect(
             filterRect.xMin,
             zoneRect.yMax + Margin,
-            (filterRect.width - Margin) / 2f,
+            _trigger.HasThreshold ? (filterRect.width - Margin) / 2f : filterRect.width,
             Constants.ListEntryHeight
         );
 
@@ -68,12 +59,14 @@ public class WindowTriggerThresholdDetails(Trigger_Threshold trigger) : Window
         }
 
         // draw zone selector
+        var stockpile = _trigger.Stockpile;
         _ = StockpileGUI.DoStockpileSelectors(
             zoneRect.position,
             zoneRect.width,
-            ref _trigger.StockpileRef,
+            ref stockpile,
             _trigger.Job.Manager
         );
+        _trigger.Stockpile = stockpile;
 
         // draw operator button
         if (Widgets.ButtonText(buttonRect, _trigger.OpString))
@@ -83,7 +76,7 @@ public class WindowTriggerThresholdDetails(Trigger_Threshold trigger) : Window
             {
                 list.Add(
                     new(
-                        "ColonyManagerRedux.Threshold.LowerThan".Translate(),
+                        LanguageData.Threshold.LowerThan.Self,
                         () => _trigger.Op = Trigger_Threshold.Ops.LowerThan
                     )
                 );
@@ -92,7 +85,7 @@ public class WindowTriggerThresholdDetails(Trigger_Threshold trigger) : Window
             {
                 list.Add(
                     new(
-                        "ColonyManagerRedux.Threshold.EqualTo".Translate(),
+                        LanguageData.Threshold.EqualTo.Self,
                         () => _trigger.Op = Trigger_Threshold.Ops.Equals
                     )
                 );
@@ -101,7 +94,7 @@ public class WindowTriggerThresholdDetails(Trigger_Threshold trigger) : Window
             {
                 list.Add(
                     new(
-                        "ColonyManagerRedux.Threshold.NotEqualTo".Translate(),
+                        LanguageData.Threshold.NotEqualTo.Self,
                         () => _trigger.Op = Trigger_Threshold.Ops.NotEquals
                     )
                 );
@@ -110,8 +103,17 @@ public class WindowTriggerThresholdDetails(Trigger_Threshold trigger) : Window
             {
                 list.Add(
                     new(
-                        "ColonyManagerRedux.Threshold.GreaterThan".Translate(),
+                        LanguageData.Threshold.GreaterThan.Self,
                         () => _trigger.Op = Trigger_Threshold.Ops.HigherThan
+                    )
+                );
+            }
+            if (_trigger.SupportsOp(Trigger_Threshold.Ops.NoThreshold))
+            {
+                list.Add(
+                    new(
+                        LanguageData.Threshold.NoThreshold.Self,
+                        () => _trigger.Op = Trigger_Threshold.Ops.NoThreshold
                     )
                 );
             }
@@ -121,20 +123,35 @@ public class WindowTriggerThresholdDetails(Trigger_Threshold trigger) : Window
         opTooltip = _trigger.Op switch
         {
             Trigger_Threshold.Ops.LowerThan => (string)
-                "ColonyManagerRedux.Threshold.LowerThan.Tip".Translate(_trigger.TargetCount),
+                LanguageData.Threshold.LowerThan.Tip(_trigger.TargetCount),
             Trigger_Threshold.Ops.Equals => (string)
-                "ColonyManagerRedux.Threshold.EqualTo.Tip".Translate(_trigger.TargetCount),
+                LanguageData.Threshold.EqualTo.Tip(_trigger.TargetCount),
             Trigger_Threshold.Ops.NotEquals => (string)
-                "ColonyManagerRedux.Threshold.NotEqualTo.Tip".Translate(_trigger.TargetCount),
+                LanguageData.Threshold.NotEqualTo.Tip(_trigger.TargetCount),
             Trigger_Threshold.Ops.HigherThan => (string)
-                "ColonyManagerRedux.Threshold.GreaterThan.Tip".Translate(_trigger.TargetCount),
+                LanguageData.Threshold.GreaterThan.Tip(_trigger.TargetCount),
+            Trigger_Threshold.Ops.NoThreshold => (string)LanguageData.Threshold.NoThreshold.Tip,
             _ => "Unknown operator",
         };
         TooltipHandler.TipRegion(buttonRect, opTooltip);
 
-        // move operator button canvas for count input
-        buttonRect.x = buttonRect.xMax + Margin;
+        if (_trigger.HasThreshold)
+        {
+            // move operator button canvas for count input
+            buttonRect.x = buttonRect.xMax + Margin;
+            DrawTargetCountInput(buttonRect, opTooltip);
+        }
 
+        // close on enter
+        if (Event.current.type == EventType.KeyDown && Event.current.keyCode == KeyCode.Return)
+        {
+            Event.current.Use();
+            _ = Find.WindowStack.TryRemove(this);
+        }
+    }
+
+    private void DrawTargetCountInput(Rect rect, string tooltip)
+    {
         // if the field isn't being edited, re-sync it from the trigger so it picks up
         // changes made elsewhere (e.g. the slider drawn on the main tab) instead of
         // silently overwriting them with a stale cached value below
@@ -159,17 +176,9 @@ public class WindowTriggerThresholdDetails(Trigger_Threshold trigger) : Window
         }
 
         // draw the input field
-        GUI.SetNextControlName(TargetCountControlName);
-        _input = Widgets.TextField(buttonRect, _input);
-        TooltipHandler.TipRegion(buttonRect, opTooltip);
+        _input = Widgets_TextField.TextField(rect, _input, TargetCountControlName);
+        TooltipHandler.TipRegion(rect, tooltip);
         GUI.color = oldColor;
-
-        // close on enter
-        if (Event.current.type == EventType.KeyDown && Event.current.keyCode == KeyCode.Return)
-        {
-            Event.current.Use();
-            _ = Find.WindowStack.TryRemove(this);
-        }
     }
 
     /// <inheritdoc/>
@@ -177,5 +186,6 @@ public class WindowTriggerThresholdDetails(Trigger_Threshold trigger) : Window
     {
         base.PreOpen();
         _input = _trigger.TargetCount.ToString(CultureInfo.InvariantCulture);
+        ManagerLessons.Notify_ThresholdDetailsOpened();
     }
 }

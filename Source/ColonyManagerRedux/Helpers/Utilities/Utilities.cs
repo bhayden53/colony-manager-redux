@@ -1,6 +1,6 @@
 ﻿// Utilities.cs
 // Copyright Karel Kroeze, 2020-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 using ilyvion.Laboratory.Collections;
 using ilyvion.Laboratory.UI;
@@ -13,7 +13,9 @@ namespace ColonyManagerRedux;
 /// </summary>
 [HotSwappable]
 [CoroutineSettingsType]
+#pragma warning disable CA1724 // Name lookup finds this type before the UnityEngine.InputSystem.Utilities namespace.
 public static class Utilities
+#pragma warning restore CA1724
 {
     /// <summary>
     /// Specifies the direction for synchronizing filters and allowed lists.
@@ -33,88 +35,315 @@ public static class Utilities
 
     private static readonly List<UpdateInterval> _defaultUpdateIntervalOptions =
     [
-        new UpdateInterval(
-            GenDate.TicksPerHour,
-            "ColonyManagerRedux.UpdateInterval.Hourly".Translate()
-        ),
+        new UpdateInterval(GenDate.TicksPerHour, () => LanguageData.UpdateInterval.Hourly),
         new UpdateInterval(
             GenDate.TicksPerHour * 2,
-            "ColonyManagerRedux.UpdateInterval.MultipleHourly".Translate(2)
+            () => LanguageData.UpdateInterval.MultipleHourly(2)
         ),
         new UpdateInterval(
             GenDate.TicksPerHour * 4,
-            "ColonyManagerRedux.UpdateInterval.MultipleHourly".Translate(4)
+            () => LanguageData.UpdateInterval.MultipleHourly(4)
         ),
         new UpdateInterval(
             GenDate.TicksPerHour * 8,
-            "ColonyManagerRedux.UpdateInterval.MultipleHourly".Translate(8)
+            () => LanguageData.UpdateInterval.MultipleHourly(8)
         ),
         UpdateInterval.Daily,
-        new UpdateInterval(
-            GenDate.TicksPerTwelfth,
-            "ColonyManagerRedux.UpdateInterval.Monthly".Translate()
-        ),
-        new UpdateInterval(
-            GenDate.TicksPerYear,
-            "ColonyManagerRedux.UpdateInterval.Yearly".Translate()
-        ),
+        new UpdateInterval(GenDate.TicksPerTwelfth, () => LanguageData.UpdateInterval.Monthly),
+        new UpdateInterval(GenDate.TicksPerYear, () => LanguageData.UpdateInterval.Yearly),
     ];
 
+    private static IReadOnlyList<UpdateInterval>? _cachedUpdateIntervalOptions;
+
+    // The custom interval ticks _cachedUpdateIntervalOptions was built from. The settings list is
+    // changed in place, so the cache is checked against its contents rather than its identity.
+    private static int[] _cachedCustomUpdateIntervalTicks = [];
+
     /// <summary>
-    /// Gets a list of available update interval options, including custom intervals if defined in the settings.
+    /// Gets a read-only list of available update interval options, including custom intervals if
+    /// defined in the settings.
     /// </summary>
     public static IEnumerable<UpdateInterval> UpdateIntervalOptions
     {
         get
         {
-            if (ColonyManagerReduxMod.Settings.CustomUpdateIntervalTickList.Empty())
+            var customTicks = ColonyManagerReduxMod.Settings.CustomUpdateIntervalTickList;
+            if (
+                _cachedUpdateIntervalOptions == null
+                || !HasSameTicks(customTicks, _cachedCustomUpdateIntervalTicks)
+            )
             {
-                // if there are no custom update intervals, return the default ones.
-                return _defaultUpdateIntervalOptions.AsReadOnly();
-            }
-            else
-            {
-                // if there are custom update intervals, add them to the list.
                 var value = _defaultUpdateIntervalOptions.ToList();
-                value.AddRange(
-                    ColonyManagerReduxMod.Settings.CustomUpdateIntervalTickList.Select(
-                        ticks => new UpdateInterval(
-                            ticks,
-                            "ColonyManagerRedux.UpdateInterval.Custom".Translate(
-                                ticks.ToStringTicksToPeriodVerboseFull()
-                            )
-                        )
-                    )
-                );
+                value.AddRange(customTicks.Select(CustomUpdateInterval));
                 value.SortBy(i => i.Ticks);
-                return value;
+                _cachedUpdateIntervalOptions = value.AsReadOnly();
+                _cachedCustomUpdateIntervalTicks = [.. customTicks];
             }
+            return _cachedUpdateIntervalOptions;
         }
     }
 
+    private static bool HasSameTicks(List<int> ticks, int[] cachedTicks)
+    {
+        if (ticks.Count != cachedTicks.Length)
+        {
+            return false;
+        }
+        for (var i = 0; i < cachedTicks.Length; i++)
+        {
+            if (ticks[i] != cachedTicks[i])
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static UpdateInterval CustomUpdateInterval(int ticks) =>
+        new(
+            ticks,
+            () => LanguageData.UpdateInterval.Custom(ticks.ToStringTicksToPeriodVerboseFull())
+        );
+
+    /// <summary>
+    /// Gets the update interval option with the given tick count, or a custom interval with that
+    /// tick count if no option has it. Returns null for a tick count of zero or less.
+    /// </summary>
+    internal static UpdateInterval? UpdateIntervalFromTicks(int ticks) =>
+        ticks <= 0
+            ? null
+            : UpdateIntervalOptions.FirstOrDefault(ui => ui.Ticks == ticks)
+                ?? CustomUpdateInterval(ticks);
+
     /// <summary>
     /// Counts the number of products on the map that match the specified filter, optionally within a specific stockpile or across the entire map.
+    /// Counts installed buildings when <paramref name="countAllOnMap"/> is set.
     /// </summary>
     /// <param name="map">The map to search for products.</param>
     /// <param name="filter">The filter to apply to products.</param>
     /// <param name="stockpile">Optional stockpile to restrict the search to.</param>
     /// <param name="countAllOnMap">If true, counts all matching products on the map; otherwise, only those in storage.</param>
     /// <returns>The total count of products matching the filter.</returns>
+    /// <exception cref="AggregateException">
+    /// Thrown, after logging an error, if counting failed. UI code should use
+    /// <see cref="TryCountProducts(Map, ThingFilter, out int, out AggregateException?, Zone_Stockpile?, bool)"/>
+    /// instead.
+    /// </exception>
     public static int CountProducts(
         this Map map,
         ThingFilter filter,
         Zone_Stockpile? stockpile = null,
         bool countAllOnMap = false
+    ) =>
+        map.CountProducts(filter, stockpile, countAllOnMap, countInstalledBuildings: countAllOnMap);
+
+    /// <summary>
+    /// Counts the number of products on the map that match the specified filter, optionally within a specific stockpile or across the entire map.
+    /// </summary>
+    /// <param name="map">The map to search for products.</param>
+    /// <param name="filter">The filter to apply to products.</param>
+    /// <param name="stockpile">Stockpile to restrict the search to, or <see langword="null"/>.</param>
+    /// <param name="countAllOnMap">If true, counts all matching products on the map; otherwise, only those in storage.</param>
+    /// <param name="countInstalledBuildings">Whether to count installed buildings, not just packed ones: those in <paramref name="stockpile"/> if one is given, otherwise all on the map.</param>
+    /// <returns>The total count of products matching the filter.</returns>
+    /// <exception cref="AggregateException">
+    /// Thrown, after logging an error, if counting failed. UI code should use
+    /// <see cref="TryCountProducts(Map, ThingFilter, out int, out AggregateException?, Zone_Stockpile?, bool, bool)"/>
+    /// instead.
+    /// </exception>
+    public static int CountProducts(
+        this Map map,
+        ThingFilter filter,
+        Zone_Stockpile? stockpile,
+        bool countAllOnMap,
+        bool countInstalledBuildings
+    ) =>
+        CountProductsUsing(
+            CountProductsCoroutine,
+            map,
+            filter,
+            stockpile,
+            countAllOnMap,
+            countInstalledBuildings
+        );
+
+    internal static int CountProductsUsing(
+        Func<Map, ThingFilter, Boxed<int>, Zone_Stockpile?, bool, bool, Coroutine> countCoroutine,
+        Map map,
+        ThingFilter filter,
+        Zone_Stockpile? stockpile,
+        bool countAllOnMap,
+        bool countInstalledBuildings
     )
     {
-        Boxed<int> count = new();
-        CountProductsCoroutine(map, filter, count, stockpile, countAllOnMap)
-            .RunImmediatelyToCompletion();
-        return count.Value;
+        if (
+            TryCountProductsUsing(
+                countCoroutine,
+                map,
+                filter,
+                stockpile,
+                countAllOnMap,
+                countInstalledBuildings,
+                out var count,
+                out var failure
+            )
+        )
+        {
+            return count;
+        }
+        ColonyManagerReduxMod.Instance.LogError(failure!.ToString());
+        throw failure;
+    }
+
+    /// <summary>
+    /// Counts the number of products on the map that match the specified filter, like
+    /// <see cref="CountProducts(Map, ThingFilter, Zone_Stockpile?, bool)"/>, but returns the
+    /// failure instead of logging and throwing it. Use this from UI code, which must not throw.
+    /// </summary>
+    /// <param name="map">The map to search for products.</param>
+    /// <param name="filter">The filter to apply to products.</param>
+    /// <param name="count">The total count of products matching the filter, or 0 if counting failed.</param>
+    /// <param name="failure">Why counting failed, or <see langword="null"/> if it succeeded.</param>
+    /// <param name="stockpile">Optional stockpile to restrict the search to.</param>
+    /// <param name="countAllOnMap">If true, counts all matching products on the map; otherwise, only those in storage.</param>
+    /// <returns><see langword="true"/> if counting succeeded.</returns>
+    public static bool TryCountProducts(
+        this Map map,
+        ThingFilter filter,
+        out int count,
+        out AggregateException? failure,
+        Zone_Stockpile? stockpile = null,
+        bool countAllOnMap = false
+    ) =>
+        map.TryCountProducts(
+            filter,
+            out count,
+            out failure,
+            stockpile,
+            countAllOnMap,
+            countInstalledBuildings: countAllOnMap
+        );
+
+    /// <summary>
+    /// Counts the number of products on the map that match the specified filter, like
+    /// <see cref="CountProducts(Map, ThingFilter, Zone_Stockpile?, bool, bool)"/>, but returns the
+    /// failure instead of logging and throwing it. Use this from UI code, which must not throw.
+    /// </summary>
+    /// <param name="map">The map to search for products.</param>
+    /// <param name="filter">The filter to apply to products.</param>
+    /// <param name="count">The total count of products matching the filter, or 0 if counting failed.</param>
+    /// <param name="failure">Why counting failed, or <see langword="null"/> if it succeeded.</param>
+    /// <param name="stockpile">Stockpile to restrict the search to, or <see langword="null"/>.</param>
+    /// <param name="countAllOnMap">If true, counts all matching products on the map; otherwise, only those in storage.</param>
+    /// <param name="countInstalledBuildings">Whether to count installed buildings, not just packed ones: those in <paramref name="stockpile"/> if one is given, otherwise all on the map.</param>
+    /// <returns><see langword="true"/> if counting succeeded.</returns>
+    public static bool TryCountProducts(
+        this Map map,
+        ThingFilter filter,
+        out int count,
+        out AggregateException? failure,
+        Zone_Stockpile? stockpile,
+        bool countAllOnMap,
+        bool countInstalledBuildings
+    ) =>
+        TryCountProductsUsing(
+            CountProductsCoroutine,
+            map,
+            filter,
+            stockpile,
+            countAllOnMap,
+            countInstalledBuildings,
+            out count,
+            out failure
+        );
+
+    internal static bool TryCountProductsUsing(
+        Func<Map, ThingFilter, Boxed<int>, Zone_Stockpile?, bool, bool, Coroutine> countCoroutine,
+        Map map,
+        ThingFilter filter,
+        Zone_Stockpile? stockpile,
+        bool countAllOnMap,
+        bool countInstalledBuildings,
+        out int count,
+        out AggregateException? failure
+    )
+    {
+        Boxed<int> boxedCount = new();
+        countCoroutine(map, filter, boxedCount, stockpile, countAllOnMap, countInstalledBuildings)
+            .RunImmediatelyToCompletion(out var exceptions);
+        if (exceptions == null)
+        {
+            count = boxedCount.Value;
+            failure = null;
+            return true;
+        }
+        count = 0;
+        failure = new AggregateException($"Counting products on map {map} failed", exceptions);
+        return false;
+    }
+
+    /// <summary>
+    /// Formats <paramref name="count"/> for display, marked with a red '?' when counting failed
+    /// and it is the last count that worked.
+    /// </summary>
+    /// <param name="count">The count to display.</param>
+    /// <param name="failed">Whether counting failed.</param>
+    /// <returns>The formatted count.</returns>
+    public static string CountLabel(int count, bool failed)
+    {
+        var label = count.ToStringCached();
+        return failed ? (label + "?").Colorize(ColorLibrary.RedReadable) : label;
+    }
+
+    /// <summary>
+    /// Formats the value of <paramref name="cached"/> for display, marked with a red '?' when its
+    /// latest update failed.
+    /// </summary>
+    /// <param name="cached">The cached count to display.</param>
+    /// <returns>The formatted count.</returns>
+    public static string CountLabel(this MultiTickCachedValue<int> cached)
+    {
+        ArgumentNullException.ThrowIfNull(cached);
+        return CountLabel(cached.Value, cached.IsFailed);
+    }
+
+    /// <summary>
+    /// Appends a note explaining the counts marked by <see cref="CountLabel(int, bool)"/> to
+    /// <paramref name="tooltip"/> when <paramref name="anyCountFailed"/> is set.
+    /// </summary>
+    /// <param name="tooltip">The tooltip to append the note to.</param>
+    /// <param name="anyCountFailed">Whether any count the tooltip belongs to failed.</param>
+    /// <returns>The tooltip, with the note if a count failed.</returns>
+    public static string WithCountFailureNote(string tooltip, bool anyCountFailed) =>
+        anyCountFailed ? tooltip + "\n\n" + LanguageData.Thresholds.CountFailed : tooltip;
+
+    /// <summary>
+    /// Runs a coroutine, and every coroutine started while it runs, to completion before returning.
+    /// If any of them failed, logs one error naming <paramref name="description"/> and listing the
+    /// exceptions.
+    /// </summary>
+    /// <param name="coroutine">The coroutine to run.</param>
+    /// <param name="description">What the coroutine does, used in the error message.</param>
+    /// <returns>The exceptions that were thrown, or <see langword="null"/> if none were.</returns>
+    public static List<Exception>? RunImmediatelyToCompletionOrLogError(
+        this Coroutine coroutine,
+        string description
+    )
+    {
+        coroutine.RunImmediatelyToCompletion(out var exceptions);
+        if (exceptions != null)
+        {
+            ColonyManagerReduxMod.Instance.LogError(
+                $"{description} failed:\n{string.Join("\n", exceptions)}"
+            );
+        }
+        return exceptions;
     }
 
     /// <summary>
     /// Coroutine that counts the number of products on the map that match the specified filter, optionally within a specific stockpile or across the entire map.
+    /// A packed building is counted as the building in it. Counts installed buildings when
+    /// <paramref name="countAllOnMap"/> is set.
     /// </summary>
     /// <param name="map">The map to search for products.</param>
     /// <param name="filter">The filter to apply to products.</param>
@@ -122,39 +351,106 @@ public static class Utilities
     /// <param name="stockpile">Optional stockpile to restrict the search to.</param>
     /// <param name="countAllOnMap">If true, counts all matching products on the map; otherwise, only those in storage.</param>
     /// <returns>A coroutine that performs the counting operation.</returns>
-    [CoroutineSettingsMethod]
     public static Coroutine CountProductsCoroutine(
         this Map map,
         ThingFilter filter,
         Boxed<int> count,
         Zone_Stockpile? stockpile = null,
         bool countAllOnMap = false
+    ) =>
+        map.CountProductsCoroutine(
+            filter,
+            count,
+            stockpile,
+            countAllOnMap,
+            countInstalledBuildings: countAllOnMap
+        );
+
+    /// <summary>
+    /// Coroutine that counts the number of products on the map that match the specified filter, optionally within a specific stockpile or across the entire map.
+    /// A packed building is counted as the building in it.
+    /// </summary>
+    /// <param name="map">The map to search for products.</param>
+    /// <param name="filter">The filter to apply to products.</param>
+    /// <param name="count">A boxed integer to store the total count of products matching the filter.</param>
+    /// <param name="stockpile">Stockpile to restrict the search to, or <see langword="null"/>.</param>
+    /// <param name="countAllOnMap">If true, counts all matching products on the map; otherwise, only those in storage.</param>
+    /// <param name="countInstalledBuildings">Whether to count installed buildings, not just packed ones: those in <paramref name="stockpile"/> if one is given, otherwise all on the map.</param>
+    /// <returns>A coroutine that performs the counting operation.</returns>
+    [CoroutineSettingsMethod]
+    public static Coroutine CountProductsCoroutine(
+        this Map map,
+        ThingFilter filter,
+        Boxed<int> count,
+        Zone_Stockpile? stockpile,
+        bool countAllOnMap,
+        bool countInstalledBuildings
     )
     {
-        if (map == null)
-        {
-            throw new ArgumentNullException(nameof(map));
-        }
+        ArgumentNullException.ThrowIfNull(map);
 
-        if (filter == null)
-        {
-            throw new ArgumentNullException(nameof(filter));
-        }
+        ArgumentNullException.ThrowIfNull(filter);
 
-        if (count == null)
-        {
-            throw new ArgumentNullException(nameof(count));
-        }
+        ArgumentNullException.ThrowIfNull(count);
 
+        Func<Map, ThingFilter, Boxed<int>, Zone_Stockpile?, bool, bool, Coroutine> self =
+            CountProductsCoroutine;
         var operationsPerTick = ColonyManagerReduxMod.Settings.GetOperationsPerTickForCoroutine(
-            CountProductsCoroutine
+            self
         );
         var ticksBetweenOperations =
-            ColonyManagerReduxMod.Settings.GetTicksBetweenOperationsForCoroutine(
-                CountProductsCoroutine
-            );
+            ColonyManagerReduxMod.Settings.GetTicksBetweenOperationsForCoroutine(self);
 
         var loopingIndex = 0;
+
+        // Things are counted from a snapshot, since the map's own lists can change while the
+        // coroutine is paused.
+        List<Thing> thingList = [];
+
+        // a stockpile already knows which cells it covers, so gather the allowed things in
+        // them in one pass instead of scanning every thing of each def on the map.
+        if (stockpile != null)
+        {
+            var areaSlotGroup = stockpile.slotGroup;
+            // a building can cover several of the cells.
+            HashSet<Thing> installedBuildings = [];
+            foreach (var cell in areaSlotGroup.CellsList)
+            {
+                if (cell.GetSlotGroup(map) != areaSlotGroup)
+                {
+                    continue;
+                }
+                foreach (var t in map.thingGrid.ThingsListAtFast(cell))
+                {
+                    if (
+                        t.GetInnerIfMinified() is { } inner
+                        && filter.Allows(inner.def)
+                        && (
+                            !IsInstalledBuilding(t)
+                            || (countInstalledBuildings && installedBuildings.Add(t))
+                        )
+                    )
+                    {
+                        thingList.Add(t);
+                    }
+                }
+            }
+
+            foreach (var t in thingList)
+            {
+                if (++loopingIndex > 0 && loopingIndex % operationsPerTick == 0)
+                {
+                    yield return new ResumeAfterTicks(ticksBetweenOperations);
+                }
+
+                if (ShouldCountThingOnMap(t, false))
+                {
+                    count.Value += t.stackCount;
+                }
+            }
+            yield break;
+        }
+
         foreach (var thingDef in filter.AllowedThingDefs)
         {
             // Shouldn't happen, but got a report where it did.
@@ -164,55 +460,54 @@ public static class Utilities
                 continue;
             }
 
-            // if it counts as a resource and we're not limited to a single stockpile,
-            // use the ingame counter (e.g. only steel in stockpiles.)
-            if (!countAllOnMap && thingDef.CountAsResource && stockpile == null)
+            // packed buildings are counted as the building in them, below.
+            if (typeof(MinifiedThing).IsAssignableFrom(thingDef.thingClass))
+            {
+                continue;
+            }
+
+            // if it counts as a resource, use the ingame counter for what's already in
+            // storage (e.g. only steel in stockpiles.) When countAllOnMap is set, this only
+            // accounts for the stored portion - matching things elsewhere on the map are
+            // added below, so that enabling countAllOnMap can only ever add to this count,
+            // never replace it.
+            var usedResourceCounter = thingDef.CountAsResource;
+            if (usedResourceCounter)
             {
                 // we don't need to bother with quality / hitpoints as these are
                 // non-existant/irrelevant for resources.
                 count.Value += map.resourceCounter.GetCount(thingDef);
             }
-            else
-            {
-                // otherwise, go look for stuff that matches our filters.
-                List<Thing> thingList = [.. map.listerThings.ThingsOfDef(thingDef)];
 
-                // if filtered by stockpile, filter the thinglist accordingly.
-                if (stockpile != null)
+            // every spawned thing of a building's def is an installed one.
+            var needsMapScan =
+                thingDef.category == ThingCategory.Building
+                    ? countInstalledBuildings
+                    : countAllOnMap || !usedResourceCounter;
+            if (!needsMapScan)
+            {
+                if (++loopingIndex > 0 && loopingIndex % operationsPerTick == 0)
                 {
-                    var areaSlotGroup = stockpile.slotGroup;
-                    thingList.RemoveWhere(t => t.Position.GetSlotGroup(map) != areaSlotGroup);
+                    yield return new ResumeAfterTicks(ticksBetweenOperations);
+                }
+                continue;
+            }
+
+            // otherwise, go look for stuff that matches our filters - everything for
+            // non-resource things, or the map-wide portion on top of the resource counter
+            // above.
+            thingList.Clear();
+            thingList.AddRange(map.listerThings.ThingsOfDef(thingDef));
+
+            foreach (var t in thingList)
+            {
+                if (++loopingIndex > 0 && loopingIndex % operationsPerTick == 0)
+                {
+                    yield return new ResumeAfterTicks(ticksBetweenOperations);
                 }
 
-                foreach (var t in thingList)
+                if (ShouldCountThingOnMap(t, usedResourceCounter))
                 {
-                    if (++loopingIndex > 0 && loopingIndex % operationsPerTick == 0)
-                    {
-                        yield return new ResumeAfterTicks(ticksBetweenOperations);
-                    }
-
-                    if (t.IsForbidden(Faction.OfPlayer) || t.Position.Fogged(map))
-                    {
-                        continue;
-                    }
-
-                    if (!countAllOnMap && !t.IsInAnyStorage())
-                    {
-                        continue;
-                    }
-
-                    if (
-                        !ShouldCountThing(
-                            t.TryGetQuality(out var quality),
-                            quality,
-                            (float)t.HitPoints / t.MaxHitPoints,
-                            filter
-                        )
-                    )
-                    {
-                        continue;
-                    }
-
                     count.Value += t.stackCount;
                 }
             }
@@ -222,27 +517,132 @@ public static class Utilities
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
             }
         }
+
+        // the resource counter includes stored packed buildings that count as a resource, so
+        // of those, only the ones outside storage are left to count.
+        thingList.Clear();
+        foreach (var t in map.listerThings.ThingsInGroup(ThingRequestGroup.MinifiedThing))
+        {
+            if (
+                t.GetInnerIfMinified() is { } inner
+                && filter.Allows(inner.def)
+                && (countAllOnMap || !inner.def.CountAsResource)
+            )
+            {
+                thingList.Add(t);
+            }
+        }
+
+        foreach (var t in thingList)
+        {
+            if (++loopingIndex > 0 && loopingIndex % operationsPerTick == 0)
+            {
+                yield return new ResumeAfterTicks(ticksBetweenOperations);
+            }
+
+            if (ShouldCountThingOnMap(t, t.GetInnerIfMinified()?.def.CountAsResource ?? false))
+            {
+                count.Value += t.stackCount;
+            }
+        }
+
+        static bool IsInstalledBuilding(Thing t)
+        {
+            return t.def.category == ThingCategory.Building;
+        }
+
+        bool ShouldCountThingOnMap(Thing t, bool usedResourceCounter)
+        {
+            // a packed building that was installed or destroyed while the coroutine was paused
+            // has nothing in it anymore.
+            if (t.GetInnerIfMinified() is not { } inner)
+            {
+                return false;
+            }
+
+            if (t.IsForbidden(Faction.OfPlayer) || t.Position.Fogged(map))
+            {
+                return false;
+            }
+
+            // where an installed building stands doesn't matter: the resource counter leaves it
+            // out, and it isn't stored.
+            if (
+                !IsInstalledBuilding(t)
+                && ShouldSkipDueToStorageState(
+                    usedResourceCounter,
+                    countAllOnMap,
+                    t.IsInAnyStorage()
+                )
+            )
+            {
+                return false;
+            }
+
+            var hasQuality = inner.TryGetQuality(out var quality);
+            var hitPointsPercent = (float)inner.HitPoints / inner.MaxHitPoints;
+            return ShouldCountThing(
+                hasQuality,
+                quality,
+                inner.def.useHitPoints,
+                hitPointsPercent,
+                filter
+            );
+        }
     }
 
     /// <summary>
     /// Determines whether a thing with the given quality/hit-points state passes
     /// <paramref name="filter"/>'s quality and hit-points-percent restrictions. Pure function
-    /// extracted from <see cref="CountProductsCoroutine"/> so this filtering logic (the subject of
-    /// a past regression where damaged items were counted backwards) is unit-testable without a
-    /// live <see cref="Thing"/>.
+    /// extracted from
+    /// <see cref="CountProductsCoroutine(Map, ThingFilter, Boxed{int}, Zone_Stockpile?, bool, bool)"/> so this filtering logic is
+    /// unit-testable without a live <see cref="Thing"/>. Mirrors <see cref="ThingFilter.Allows(Thing)"/>'s
+    /// own semantics: the hit-points check is skipped entirely when the thing doesn't use hit
+    /// points, and the computed percent is clamped to 0-1 before being checked - a thing whose
+    /// hit points weren't tracked at save time loads with <c>HitPoints == -1</c>, which must not
+    /// fail the (unrestricted, by default) 0%-100% range just because the raw percent is negative.
     /// </summary>
     /// <param name="hasQuality">Whether the thing has a quality category (per <c>Thing.TryGetQuality</c>).</param>
     /// <param name="quality">The thing's quality category, if <paramref name="hasQuality"/> is true.</param>
+    /// <param name="useHitPoints">Whether the thing's def tracks hit points (<c>ThingDef.useHitPoints</c>).</param>
     /// <param name="hitPointsPercent">The thing's current hit points as a fraction of its max hit points.</param>
     /// <param name="filter">The filter whose quality/hit-points restrictions to check against.</param>
     internal static bool ShouldCountThing(
         bool hasQuality,
         QualityCategory quality,
+        bool useHitPoints,
         float hitPointsPercent,
         ThingFilter filter
-    ) =>
-        (!hasQuality || filter.AllowedQualityLevels.Includes(quality))
-        && filter.AllowedHitPointsPercents.IncludesEpsilon(hitPointsPercent);
+    )
+    {
+        var qualityOk = !hasQuality || filter.AllowedQualityLevels.Includes(quality);
+        var hitPointsOk =
+            !useHitPoints
+            || filter.AllowedHitPointsPercents.IncludesEpsilon(Mathf.Clamp01(hitPointsPercent));
+        return qualityOk && hitPointsOk;
+    }
+
+    /// <summary>
+    /// Determines whether a thing should be skipped from
+    /// <see cref="CountProductsCoroutine(Map, ThingFilter, Boxed{int}, Zone_Stockpile?, bool, bool)"/>'s
+    /// map-wide scan based on where it is relative to storage. Pure function extracted so this
+    /// storage-membership logic - the subject of a past regression where enabling
+    /// <c>countAllOnMap</c> could count fewer things than leaving it disabled - is
+    /// unit-testable without a live <see cref="Thing"/>.
+    /// </summary>
+    /// <param name="usedResourceCounter">
+    /// Whether the stored portion of this thing's count was already accounted for via
+    /// <c>Map.resourceCounter</c> (i.e. it's a resource, and the count isn't restricted to a
+    /// single stockpile) - in which case this scan must only add things outside storage, to
+    /// avoid double-counting.
+    /// </param>
+    /// <param name="countAllOnMap">Whether things outside storage should be counted at all.</param>
+    /// <param name="isInAnyStorage">Whether the thing is currently in storage.</param>
+    internal static bool ShouldSkipDueToStorageState(
+        bool usedResourceCounter,
+        bool countAllOnMap,
+        bool isInAnyStorage
+    ) => usedResourceCounter ? isInAnyStorage : !countAllOnMap && !isInAnyStorage;
 
     /// <summary>
     /// Draws a toggle UI element for reachability, allowing the user to enable or disable reachability checks.
@@ -258,8 +658,8 @@ public static class Utilities
         DrawToggle(
             ref pos,
             width,
-            "ColonyManagerRedux.Threshold.CheckReachability".Translate(),
-            "ColonyManagerRedux.Threshold.CheckReachability.Tip".Translate(),
+            LanguageData.Threshold.CheckReachability.Self,
+            LanguageData.Threshold.CheckReachability.Tip,
             ref reachability,
             expensive: true
         );
@@ -281,6 +681,19 @@ public static class Utilities
                     : job.IsCompleted ? Resources.StampCompleted
                     : Resources.StampSuspended
             );
+
+    /// <summary>
+    /// Draws a stamp button representing the suspended state of a group of jobs, showing a
+    /// "start" icon when every job in the group is suspended and a "suspend" icon otherwise.
+    /// </summary>
+    /// <param name="stampRect">The rectangle in which to draw the button.</param>
+    /// <param name="allSuspended">Whether every job in the group is currently suspended.</param>
+    /// <returns>True if the button was clicked; otherwise, false.</returns>
+    public static bool DrawGroupStampButton(Rect stampRect, bool allSuspended) =>
+        Widgets.ButtonImage(
+            stampRect,
+            allSuspended ? Resources.StampStart : Resources.StampSuspended
+        );
 
     /// <summary>
     /// Draws a toggle UI element at the specified position, allowing the user to enable or disable a boolean value.
@@ -374,10 +787,7 @@ public static class Utilities
         if (expensive)
         {
             iconRect.x -= size + margin;
-            TooltipHandler.TipRegion(
-                iconRect,
-                "ColonyManagerRedux.Common.Expensive.Tip".Translate()
-            );
+            TooltipHandler.TipRegion(iconRect, LanguageData.Common.Expensive.Tip);
             GUI.color = checkOn ? Resources.Orange : Color.grey;
             GUI.DrawTexture(iconRect, Resources.Stopwatch);
             GUI.color = Color.white;
@@ -502,6 +912,23 @@ public static class Utilities
         DrawToggle(rect, label, tooltip, checkOn, !checkOn, on, off, expensive, size, margin, wrap);
 
     /// <summary>
+    /// Works out the tri-state of a group toggle: <c>allOn</c> when the group is non-empty and
+    /// every option is selected, <c>allOff</c> when no option is selected (always true for an
+    /// empty group).
+    /// </summary>
+    internal static (bool allOn, bool allOff) ToggleState<T>(
+        IReadOnlyCollection<T> options,
+        ISet<T> selected
+    )
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(selected);
+
+        var allOn = options.Count > 0 && options.All(selected.Contains);
+        return (allOn, options.All(option => !selected.Contains(option)));
+    }
+
+    /// <summary>
     /// Draws a toggle UI element at the specified rectangle, allowing the user to enable or disable a boolean value,
     /// and invokes the specified actions when toggled on or off, supporting partial selection state.
     /// </summary>
@@ -528,24 +955,67 @@ public static class Utilities
         float size = SmallIconSize,
         float margin = Margin,
         bool wrap = true
+    ) =>
+        DrawToggleCore(
+            rect,
+            label,
+            tooltip,
+            allOn,
+            allOff,
+            on,
+            off,
+            expensive,
+            size,
+            margin,
+            wrap,
+            float.PositiveInfinity
+        );
+
+    /// <summary>
+    /// The rect a toggle row's label is drawn into: the row's <paramref name="rect"/>, ending
+    /// left of its checkbox, its expensive icon if <paramref name="expensive"/>, and
+    /// <paramref name="labelXMax"/>.
+    /// </summary>
+    internal static Rect ToggleLabelRect(
+        Rect rect,
+        float size,
+        float margin,
+        bool expensive,
+        float labelXMax
     )
     {
-        if (on == null)
+        var iconsXMin = rect.xMax - size - margin;
+        if (expensive)
         {
-            throw new ArgumentNullException(nameof(on));
+            iconsXMin -= size + margin;
         }
-        if (off == null)
-        {
-            throw new ArgumentNullException(nameof(off));
-        }
+
+        var labelRect = rect;
+        labelRect.xMax = Mathf.Min(iconsXMin, labelXMax) - (Margin / 2f);
+        return labelRect;
+    }
+
+    private static void DrawToggleCore(
+        Rect rect,
+        string label,
+        TipSignal? tooltip,
+        bool allOn,
+        bool allOff,
+        Action on,
+        Action off,
+        bool expensive,
+        float size,
+        float margin,
+        bool wrap,
+        float labelXMax
+    )
+    {
+        ArgumentNullException.ThrowIfNull(on);
+        ArgumentNullException.ThrowIfNull(off);
 
         // set up rects
-        var labelRect = rect;
-        var iconRect = new Rect(rect.xMax - size - margin, 0f, size, size);
-        labelRect.xMax = iconRect.xMin - (Margin / 2f);
-
-        // finetune rects
-        iconRect = iconRect.CenteredOnYIn(labelRect);
+        var labelRect = ToggleLabelRect(rect, size, margin, expensive, labelXMax);
+        var iconRect = new Rect(rect.xMax - size - margin, 0f, size, size).CenteredOnYIn(rect);
 
         IlyvionDebugViewSettings.DrawIfUIHelpers(() =>
         {
@@ -555,7 +1025,7 @@ public static class Utilities
 
         // draw label
         IlyvionWidgets.Label(
-            rect,
+            labelRect,
             label,
             TextAnchor.MiddleLeft,
             GameFont.Small,
@@ -587,10 +1057,7 @@ public static class Utilities
         if (expensive)
         {
             iconRect.x -= size + margin;
-            TooltipHandler.TipRegion(
-                iconRect,
-                "ColonyManagerRedux.Common.Expensive.Tip".Translate()
-            );
+            TooltipHandler.TipRegion(iconRect, LanguageData.Common.Expensive.Tip);
             GUI.color = allOn ? Resources.Orange : Color.grey;
             GUI.DrawTexture(iconRect, Resources.Stopwatch);
             GUI.color = Color.white;
@@ -636,7 +1103,7 @@ public static class Utilities
 
     /// <summary>
     /// Draws a culled, scrollable list of toggle rows for a set of defs, one row per item,
-    /// each with an optional info card button and optional extra per-row icons. Shared by
+    /// each with an optional info card button, the def's icon and optional extra per-row icons. Shared by
     /// job tabs that let the user toggle a set of allowed defs (trees, plants, minerals,
     /// buildings, animals, etc.) on or off.
     /// </summary>
@@ -653,7 +1120,13 @@ public static class Utilities
     /// </param>
     /// <param name="drawExtraIcons">
     /// Draws any extra per-row icons (e.g. warning/status overlays) for the given item at the
-    /// given toggle rect, given its current allowed state.
+    /// given toggle rect, given its current allowed state. The row's label isn't kept clear of
+    /// these icons; use the overload whose <c>drawExtraIcons</c> returns the icons' left edge
+    /// for that.
+    /// </param>
+    /// <param name="search">
+    /// If not <see langword="null"/>, a search field is drawn above the list, and only items
+    /// whose <paramref name="label"/> matches its filter are listed.
     /// </param>
     /// <returns>The total height of the drawn list.</returns>
     public static float DrawToggleDefList<T>(
@@ -665,31 +1138,92 @@ public static class Utilities
         Func<T, string> label,
         Func<T, TipSignal> tooltip,
         Action<Rect, T>? drawInfoCardButton = null,
-        Action<Rect, T, bool>? drawExtraIcons = null
+        Action<Rect, T, bool>? drawExtraIcons = null,
+        QuickSearchWidget? search = null
     )
+        where T : Def =>
+        DrawToggleDefList(
+            pos,
+            width,
+            items,
+            isAllowed,
+            setAllowed,
+            label,
+            tooltip,
+            drawInfoCardButton,
+            drawExtraIcons == null
+                ? null
+                : (rect, item, allowed) =>
+                {
+                    drawExtraIcons(rect, item, allowed);
+                    return float.PositiveInfinity;
+                },
+            search
+        );
+
+    /// <summary>
+    /// Draws a culled, scrollable list of toggle rows for a set of defs, one row per item,
+    /// each with an optional info card button, the def's icon and optional extra per-row icons. Shared by
+    /// job tabs that let the user toggle a set of allowed defs (trees, plants, minerals,
+    /// buildings, animals, etc.) on or off. A label too long for its row is truncated, and the
+    /// full label is added to the row's tooltip.
+    /// </summary>
+    /// <param name="pos">The position at which to start drawing the list.</param>
+    /// <param name="width">The width of the list.</param>
+    /// <param name="items">The defs to draw a toggle row for, in order.</param>
+    /// <param name="isAllowed">Returns whether the given item is currently allowed.</param>
+    /// <param name="setAllowed">Sets whether the given item is allowed.</param>
+    /// <param name="label">Returns the row label for the given item.</param>
+    /// <param name="tooltip">Returns the row tooltip for the given item.</param>
+    /// <param name="drawInfoCardButton">
+    /// Draws an info card button for the given item at the given rect, if info card buttons
+    /// are enabled in settings. If <see langword="null"/>, no info card button is drawn.
+    /// </param>
+    /// <param name="drawExtraIcons">
+    /// Draws any extra per-row icons (e.g. warning/status overlays) for the given item at the
+    /// given toggle rect, given its current allowed state, left of the row's checkbox (whose
+    /// slot is the rect's rightmost <see cref="SmallIconSize"/> + <see cref="Margin"/>).
+    /// Returns the x of the leftmost icon's left edge, or the rect's <c>xMax</c> if it drew
+    /// none; the row's label ends left of it.
+    /// </param>
+    /// <param name="search">
+    /// If not <see langword="null"/>, a search field is drawn above the list, and only items
+    /// whose <paramref name="label"/> matches its filter are listed.
+    /// </param>
+    /// <returns>The total height of the drawn list.</returns>
+    public static float DrawToggleDefList<T>(
+        Vector2 pos,
+        float width,
+        IEnumerable<T> items,
+        Func<T, bool> isAllowed,
+        Action<T, bool> setAllowed,
+        Func<T, string> label,
+        Func<T, TipSignal> tooltip,
+        Action<Rect, T>? drawInfoCardButton,
+        Func<Rect, T, bool, float>? drawExtraIcons,
+        QuickSearchWidget? search = null
+    )
+        where T : Def
     {
-        if (items == null)
-        {
-            throw new ArgumentNullException(nameof(items));
-        }
-        if (isAllowed == null)
-        {
-            throw new ArgumentNullException(nameof(isAllowed));
-        }
-        if (label == null)
-        {
-            throw new ArgumentNullException(nameof(label));
-        }
-        if (tooltip == null)
-        {
-            throw new ArgumentNullException(nameof(tooltip));
-        }
+        ArgumentNullException.ThrowIfNull(items);
+        ArgumentNullException.ThrowIfNull(isAllowed);
+        ArgumentNullException.ThrowIfNull(label);
+        ArgumentNullException.ThrowIfNull(tooltip);
 
         var start = pos;
 
+        if (search != null)
+        {
+            search.OnGUI(new Rect(pos.x, pos.y, width, QuickSearchWidget.WidgetHeight));
+            pos.y += QuickSearchWidget.WidgetHeight + Margin;
+            items = FilterBySearch(items, search.filter, label);
+        }
+
+        var anyListed = false;
         var rowRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
         foreach (var item in items)
         {
+            anyListed = true;
             if (Widgets_Section.CanCull(rowRect.y, rowRect.height))
             {
                 rowRect.y += ListEntryHeight;
@@ -714,6 +1248,12 @@ public static class Utilities
                 toggleRect.xMin += SmallIconSize;
             }
 
+            Widgets.DefIcon(
+                new Rect(toggleRect.xMin, toggleRect.yMin, ListEntryHeight, ListEntryHeight),
+                item
+            );
+            toggleRect.xMin += ListEntryHeight;
+
             var allowed = isAllowed(item);
 
             // Drawn (and hit-tested) before the toggle itself: DrawToggle's own ButtonInvisible
@@ -723,21 +1263,59 @@ public static class Utilities
             // here first (only when actually over the extra icon's own, smaller rect) lets it
             // take priority without changing the toggle's clickable area for every other pixel
             // of the row.
-            drawExtraIcons?.Invoke(toggleRect, item, allowed);
+            var labelXMax =
+                drawExtraIcons?.Invoke(toggleRect, item, allowed) ?? float.PositiveInfinity;
 
-            DrawToggle(
+            var fullLabel = label(item);
+            var labelWidth =
+                ToggleLabelRect(toggleRect, SmallIconSize, Margin, false, labelXMax).width - Margin;
+            string shownLabel;
+            using (GUIScope.Font(GameFont.Small))
+            {
+                shownLabel = fullLabel.Truncate(labelWidth);
+            }
+
+            var rowTooltip = tooltip(item);
+            void Toggle()
+            {
+                setAllowed(item, !isAllowed(item));
+            }
+            DrawToggleCore(
                 toggleRect,
-                label(item),
-                tooltip(item),
+                shownLabel,
+                rowTooltip,
                 allowed,
-                () => setAllowed(item, !isAllowed(item))
+                !allowed,
+                Toggle,
+                Toggle,
+                false,
+                SmallIconSize,
+                Margin,
+                false,
+                labelXMax
             );
+            if (shownLabel != fullLabel && rowTooltip.text != fullLabel)
+            {
+                TooltipHandler.TipRegion(toggleRect, fullLabel);
+            }
 
             rowRect.y += ListEntryHeight;
         }
 
+        search?.noResultsMatched = !anyListed;
+
         return rowRect.yMin - start.y;
     }
+
+    /// <summary>
+    /// Returns the items whose <paramref name="label"/> matches <paramref name="filter"/>, or all
+    /// of them when the filter is inactive.
+    /// </summary>
+    internal static IEnumerable<T> FilterBySearch<T>(
+        IEnumerable<T> items,
+        QuickSearchFilter filter,
+        Func<T, string> label
+    ) => filter.Active ? items.Where(item => filter.Matches(label(item))) : items;
 
     /// <summary>
     /// Builds a grid of <see cref="Rect"/>s laid out from <paramref name="pos"/>, with column
@@ -762,14 +1340,8 @@ public static class Utilities
         float columnMargin = 0f
     )
     {
-        if (widths == null)
-        {
-            throw new ArgumentNullException(nameof(widths));
-        }
-        if (heights == null)
-        {
-            throw new ArgumentNullException(nameof(heights));
-        }
+        ArgumentNullException.ThrowIfNull(widths);
+        ArgumentNullException.ThrowIfNull(heights);
 
         var rects = new Rect[heights.Length, widths.Length];
         var y = pos.y;
@@ -808,10 +1380,7 @@ public static class Utilities
         Action onClick
     )
     {
-        if (onClick == null)
-        {
-            throw new ArgumentNullException(nameof(onClick));
-        }
+        ArgumentNullException.ThrowIfNull(onClick);
         if (atBoundary)
         {
             return false;
@@ -837,16 +1406,13 @@ public static class Utilities
     /// <returns>The calculated base center position as an IntVec3.</returns>
     public static IntVec3 GetBaseCenter(this Map map)
     {
-        if (map == null)
-        {
-            throw new ArgumentNullException(nameof(map));
-        }
+        ArgumentNullException.ThrowIfNull(map);
 
         // we need to define a 'base' position to calculate distances.
         // Try to find a managerstation (in all non-debug cases this method will only fire if there
         // is such a station).
         var position = IntVec3.Zero;
-        Building managerStation = map
+        Building? managerStation = map
             .listerBuildings.AllBuildingsColonistOfClass<Building_ManagerStation>()
             .FirstOrDefault();
         if (managerStation != null)
@@ -860,22 +1426,47 @@ public static class Utilities
         if (_tmpHomeCells.Count > 0)
         {
             position = AverageCell(_tmpHomeCells);
-            var standableCell = position;
-
-            // find the closest traversable cell to the center
-            for (var i = 0; !standableCell.Walkable(map); i++)
-            {
-                standableCell = position + GenRadial.RadialPattern[i];
-            }
-
-            return standableCell;
+            return FindNearestWalkableCell(position, cell => cell.Walkable(map));
         }
         else
         {
             // Just return the position of a pawn (or, if nobody is alive, the map center)
-            return map.mapPawns.SpawnedPawnsInFaction(Faction.OfPlayer)?.RandomElement().Position
-                ?? map.Center;
+            return PawnPositionOrCenter(
+                map.mapPawns.SpawnedPawnsInFaction(Faction.OfPlayer),
+                map.Center
+            );
         }
+    }
+
+    /// <summary>
+    /// The position of a random pawn in <paramref name="pawns"/>, or <paramref name="mapCenter"/>
+    /// when the list is empty.
+    /// </summary>
+    internal static IntVec3 PawnPositionOrCenter(IReadOnlyList<Pawn> pawns, IntVec3 mapCenter) =>
+        pawns.Count > 0 ? pawns[Rand.Range(0, pawns.Count)].Position : mapCenter;
+
+    /// <summary>
+    /// Finds the walkable cell closest to <paramref name="position"/> by scanning
+    /// <see cref="GenRadial.RadialPattern"/>. Returns <paramref name="position"/> itself when it is
+    /// walkable, and also when no cell in the pattern is.
+    /// </summary>
+    internal static IntVec3 FindNearestWalkableCell(IntVec3 position, Func<IntVec3, bool> walkable)
+    {
+        if (walkable(position))
+        {
+            return position;
+        }
+
+        for (var i = 0; i < GenRadial.RadialPattern.Length; i++)
+        {
+            var candidate = position + GenRadial.RadialPattern[i];
+            if (walkable(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return position;
     }
 
     /// <summary>
@@ -898,45 +1489,6 @@ public static class Utilities
     }
 
     /// <summary>
-    /// Draws a label with an outline by rendering the label multiple times with an offset and outline color, then draws the main label on top.
-    /// </summary>
-    /// <param name="icon">The rectangle in which to draw the label.</param>
-    /// <param name="label">The text to display.</param>
-    /// <param name="tooltip">The tooltip to display when hovering over the label (nullable).</param>
-    /// <param name="anchor">The text anchor for alignment.</param>
-    /// <param name="margin">The margin around the label.</param>
-    /// <param name="font">The font to use for the label.</param>
-    /// <param name="textColour">The color of the label text.</param>
-    /// <param name="outlineColour">The color of the label outline.</param>
-    public static void LabelOutline(
-        Rect icon,
-        string label,
-        string? tooltip,
-        TextAnchor anchor,
-        float margin,
-        GameFont font,
-        Color textColour,
-        Color outlineColour
-    )
-    {
-        // horribly inefficient way of getting an outline to show - draw 4 background coloured labels with a 1px offset, then draw the foreground on top.
-        int[] offsets = [-1, 0, 1];
-
-        foreach (var xOffset in offsets)
-        {
-            foreach (var yOffset in offsets)
-            {
-                var offsetIcon = icon;
-                offsetIcon.x += xOffset;
-                offsetIcon.y += yOffset;
-                IlyvionWidgets.Label(offsetIcon, label, anchor, font, outlineColour, margin);
-            }
-        }
-
-        IlyvionWidgets.Label(icon, label, tooltip, anchor, font, textColour, margin);
-    }
-
-    /// <summary>
     /// Returns the absolute value of the specified integer, safely handling <see cref="int.MinValue"/>.
     /// </summary>
     /// <param name="value">The integer value.</param>
@@ -947,16 +1499,35 @@ public static class Utilities
         : -value;
 
     /// <summary>
+    /// Multiplies <paramref name="value"/> by the sign <paramref name="sign"/> (1 or -1),
+    /// saturating at <see cref="int.MaxValue"/> when negating <see cref="int.MinValue"/>.
+    /// </summary>
+    internal static int ApplySign(int value, int sign) =>
+        sign >= 0 ? value
+        : value == int.MinValue ? int.MaxValue
+        : -value;
+
+    /// <summary>
+    /// Truncates <paramref name="value"/> to an integer, saturating at the limits of
+    /// <see cref="int"/>. NaN becomes 0. A plain cast of an out-of-range value gives
+    /// <see cref="int.MinValue"/> on RimWorld 1.6 and earlier, whatever the value's sign.
+    /// </summary>
+    /// <param name="value">The value to convert.</param>
+    /// <returns>The truncated value, saturated to the range of <see cref="int"/>.</returns>
+    public static int SaturatingToInt(double value) =>
+        double.IsNaN(value) ? 0
+        : value >= int.MaxValue ? int.MaxValue
+        : value <= int.MinValue ? int.MinValue
+        : (int)value;
+
+    /// <summary>
     /// Sums a sequence of integers, saturating at <see cref="int.MaxValue"/> or <see cref="int.MinValue"/> if the sum exceeds the range of <see cref="int"/>.
     /// </summary>
     /// <param name="values">The sequence of integer values to sum.</param>
     /// <returns>The sum of the values, saturated to the range of <see cref="int"/>.</returns>
     public static int SaturatingIntSum(IEnumerable<int> values)
     {
-        if (values == null)
-        {
-            throw new ArgumentNullException(nameof(values));
-        }
+        ArgumentNullException.ThrowIfNull(values);
 
         long sum = 0;
         foreach (var v in values)
@@ -974,6 +1545,38 @@ public static class Utilities
         return (int)sum;
     }
 
+    internal static string FormatInts(IEnumerable<int> values) =>
+        string.Join(":", values.Select(i => i.ToString(CultureInfo.InvariantCulture)));
+
+    internal static int[] ParseInts(string? text) =>
+        text is null or ""
+            ? []
+            : [.. text.Split(':').Select(v => int.Parse(v, CultureInfo.InvariantCulture))];
+
+    internal static string FormatIntTuples(IEnumerable<(int, int)> values) =>
+        string.Join(
+            ":",
+            values.Select(v =>
+                $"{v.Item1.ToString(CultureInfo.InvariantCulture)},{v.Item2.ToString(CultureInfo.InvariantCulture)}"
+            )
+        );
+
+    internal static (int, int)[] ParseIntTuples(string? text) =>
+        text is null or ""
+            ? []
+            :
+            [
+                .. text.Split(':')
+                    .Select(v =>
+                    {
+                        var parts = v.Split(',');
+                        return (
+                            int.Parse(parts[0], CultureInfo.InvariantCulture),
+                            int.Parse(parts[1], CultureInfo.InvariantCulture)
+                        );
+                    }),
+            ];
+
     internal static void Scribe_IntArray(ref CircularBuffer<int> values, string label)
     {
         var capacity = 0;
@@ -981,17 +1584,14 @@ public static class Utilities
         if (Scribe.mode == LoadSaveMode.Saving)
         {
             capacity = values.Capacity;
-            text = values.Join(i => i.ToString(CultureInfo.InvariantCulture), ":");
+            text = FormatInts(values);
         }
 
         Scribe_Values.Look(ref capacity, $"{label}Capacity", History.EntriesPerInterval);
         Scribe_Values.Look(ref text, label);
         if (Scribe.mode == LoadSaveMode.LoadingVars)
         {
-            values = new CircularBuffer<int>(
-                capacity,
-                text?.Split(':').Select(int.Parse).ToArray() ?? []
-            );
+            values = new CircularBuffer<int>(capacity, ParseInts(text));
         }
     }
 
@@ -1002,26 +1602,14 @@ public static class Utilities
         if (Scribe.mode == LoadSaveMode.Saving)
         {
             capacity = values.Capacity;
-            text = values.Join(i => $"{i.Item1},{i.Item2}", ":");
+            text = FormatIntTuples(values);
         }
 
         Scribe_Values.Look(ref capacity, $"{label}Capacity", History.EntriesPerInterval);
         Scribe_Values.Look(ref text, label);
         if (Scribe.mode == LoadSaveMode.LoadingVars)
         {
-            values = new CircularBuffer<(int, int)>(
-                capacity,
-                text?.Split(':')
-                    .Select(v =>
-                    {
-                        var values = v.Split(',');
-                        var count = int.Parse(values[0], CultureInfo.InvariantCulture);
-                        var target = int.Parse(values[1], CultureInfo.InvariantCulture);
-                        return (count, target);
-                    })
-                    .ToArray()
-                    ?? []
-            );
+            values = new CircularBuffer<(int, int)>(capacity, ParseIntTuples(text));
         }
     }
 
@@ -1033,14 +1621,8 @@ public static class Utilities
     /// <param name="map">The map associated with the designations.</param>
     public static void Scribe_Designations(ref List<Designation> designations, Map map)
     {
-        if (designations == null)
-        {
-            throw new ArgumentNullException(nameof(designations));
-        }
-        if (map == null)
-        {
-            throw new ArgumentNullException(nameof(map));
-        }
+        ArgumentNullException.ThrowIfNull(designations);
+        ArgumentNullException.ThrowIfNull(map);
 
         if (Scribe.mode == LoadSaveMode.Saving)
         {
@@ -1058,17 +1640,57 @@ public static class Utilities
 
         if (Scribe.mode == LoadSaveMode.PostLoadInit)
         {
-            var designationManager = map.designationManager;
             for (var i = 0; i < designations.Count; i++)
             {
-                var thing = designations[i].target.Thing;
-                if (thing == null)
-                {
-                    continue;
-                }
-                designations[i] = designationManager.DesignationOn(thing) ?? designations[i];
+                var loaded = designations[i];
+                designations[i] = FindGameDesignation(loaded.target, loaded.def, map) ?? loaded;
             }
         }
+    }
+
+    /// <summary>
+    /// Determines whether a designation is still in the game. Deleting one that isn't logs a
+    /// warning.
+    /// </summary>
+    /// <param name="designation">The designation to check.</param>
+    /// <returns>True if the designation has been added to a map and not removed since.</returns>
+    public static bool IsInGame(this Designation designation)
+    {
+        ArgumentNullException.ThrowIfNull(designation);
+
+        return designation.designationManager is { map: { } map }
+            && FindGameDesignation(designation.target, designation.def, map) == designation;
+    }
+
+    /// <summary>
+    /// Finds the game's own instance of a designation, such as one a job saved the target and def of.
+    /// The def's target type decides the lookup, since a designation the game indexes by cell can
+    /// still target a thing.
+    /// </summary>
+    /// <param name="target">What is designated.</param>
+    /// <param name="def">The designation's def. Nothing is found if it is null.</param>
+    /// <param name="map">The map the designation is on.</param>
+    /// <returns>The designation, or null if there is none.</returns>
+    public static Designation? FindGameDesignation(
+        LocalTargetInfo target,
+        DesignationDef? def,
+        Map map
+    )
+    {
+        ArgumentNullException.ThrowIfNull(map);
+
+        return def?.targetType switch
+        {
+            TargetType.Thing when target.HasThing => map.designationManager.DesignationOn(
+                target.Thing,
+                def
+            ),
+            TargetType.Cell when target.Cell.InBounds(map) => map.designationManager.DesignationAt(
+                target.Cell,
+                def
+            ),
+            _ => null,
+        };
     }
 
     /// <summary>
@@ -1103,10 +1725,7 @@ public static class Utilities
         AreaManager areaManager
     )
     {
-        if (areaManager == null)
-        {
-            throw new ArgumentNullException(nameof(areaManager));
-        }
+        ArgumentNullException.ThrowIfNull(areaManager);
 
         if (Scribe.mode == LoadSaveMode.Saving)
         {
@@ -1145,10 +1764,7 @@ public static class Utilities
         AreaManager areaManager
     )
     {
-        if (areaManager == null)
-        {
-            throw new ArgumentNullException(nameof(areaManager));
-        }
+        ArgumentNullException.ThrowIfNull(areaManager);
 
         if (Scribe.mode == LoadSaveMode.Saving)
         {
@@ -1167,7 +1783,7 @@ public static class Utilities
             ColonyManagerReduxMod.Instance.LogDebug(
                 $"Attempting to load '{label}' by its area labels: '{string.Join(", ", tmpAreaLabels ?? [])}' from the areaManager"
             );
-            areas = tmpAreaLabels?.Select(areaManager.GetLabeled).ToHashSet() ?? [];
+            areas = tmpAreaLabels?.Select(areaManager.GetLabeled).OfType<Area>().ToHashSet() ?? [];
             tmpAreaLabels = null;
         }
     }
@@ -1181,14 +1797,8 @@ public static class Utilities
     // PawnColumnWorker_WorkPriority.IsIncapableOfWholeWorkType, but static
     public static bool IsIncapableOfWholeWorkType(this Pawn pawn, WorkTypeDef work)
     {
-        if (pawn == null)
-        {
-            throw new ArgumentNullException(nameof(pawn));
-        }
-        if (work == null)
-        {
-            throw new ArgumentNullException(nameof(work));
-        }
+        ArgumentNullException.ThrowIfNull(pawn);
+        ArgumentNullException.ThrowIfNull(work);
 
         for (var i = 0; i < work.workGiversByPriority.Count; i++)
         {
@@ -1222,7 +1832,19 @@ public static class Utilities
 #else
         return method.Name.Contains('<', StringComparison.Ordinal)
 #endif
-            || declaringType.GetCustomAttributes(typeof(CompilerGeneratedAttribute), false).Length
-                != 0;
+            || (
+                declaringType != null
+                && declaringType
+                    .GetCustomAttributes(typeof(CompilerGeneratedAttribute), false)
+                    .Length != 0
+            );
     }
+
+    // Delegate.GetHashCode() on CoreCLR (1.7) ignores the method, so delegates to different
+    // methods on the same target all hash the same.
+    internal static int GetDelegateId(Delegate delegat) =>
+        unchecked(
+            (delegat.Method.GetHashCode() * 397)
+            ^ (delegat.Target is { } target ? RuntimeHelpers.GetHashCode(target) : 0)
+        );
 }

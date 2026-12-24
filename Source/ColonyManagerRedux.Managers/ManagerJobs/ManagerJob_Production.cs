@@ -143,11 +143,29 @@ internal sealed class ManagerJob_Production
     /// is out of sync with the job's <see cref="AllowedIngredients"/> and needs to be pushed to
     /// it, kept separate from <see cref="GatherJobDataCoroutine"/> so it's unit-testable without
     /// a live <see cref="Bill_Production"/>.
+    /// <para>
+    /// Only compares defs that <paramref name="recipe"/>'s
+    /// <see cref="RecipeDef.fixedIngredientFilter"/> allows: <c>Bill.ExposeData</c> disallows all
+    /// others on the bill whenever the game is saved, and vanilla ignores the bill's filter for
+    /// them.
+    /// </para>
     /// </summary>
     internal static bool BillNeedsIngredientFilterUpdate(
+        RecipeDef recipe,
         IEnumerable<ThingDef> billAllowedIngredients,
-        HashSet<ThingDef> jobAllowedIngredients
-    ) => !jobAllowedIngredients.SetEquals(billAllowedIngredients);
+        IEnumerable<ThingDef> jobAllowedIngredients
+    )
+    {
+        bool IsKeptOnSave(ThingDef thingDef)
+        {
+            return recipe.fixedIngredientFilter?.Allows(thingDef) ?? true;
+        }
+
+        return !jobAllowedIngredients
+            .Where(IsKeptOnSave)
+            .ToHashSet()
+            .SetEquals(billAllowedIngredients.Where(IsKeptOnSave));
+    }
 
     /// <summary>
     /// Splits a total <paramref name="shortfall"/> as evenly as possible across
@@ -262,7 +280,7 @@ internal sealed class ManagerJob_Production
         Mode != ProductionMode.MaintainStock || Recipe == null
             ? 0
             : ExpectedYieldFromBills(
-                _managedBills.Select(b => (b.repeatMode, b.repeatCount)),
+                LiveManagedBills.Select(b => (b.repeatMode, b.repeatCount)),
                 YieldPerIteration(Recipe)
             );
 
@@ -276,9 +294,10 @@ internal sealed class ManagerJob_Production
 
     /// <summary>
     /// Carries the decisions made by <see cref="GatherJobDataCoroutine"/> (which doesn't touch
-    /// the game) to <see cref="ExecuteJobDataCoroutine"/> (which applies them).
+    /// the game) to <see cref="ExecuteJobDataCoroutine"/> (which applies them, and takes each one
+    /// out of here as it does, so what is saved is what remains to be done).
     /// </summary>
-    internal sealed class ProductionWorkData
+    internal sealed class ProductionWorkData : IExposable
     {
         public List<Bill_Production> DeadBillsToForget = [];
         public List<Bill_Production> OutOfScopeBillsToRemove = [];
@@ -289,13 +308,93 @@ internal sealed class ManagerJob_Production
         public List<Bill_Production> BillsNeedingIngredientRadiusUpdate = [];
         public List<Bill_Production> BillsNeedingStoreModeUpdate = [];
         public List<Bill_Production> BillsNeedingIngredientFilterUpdate = [];
-        public Dictionary<Building_WorkTable, int> MaintainStockTablesNeedingNewBill = [];
+        public List<(
+            Building_WorkTable Table,
+            int RepeatCount
+        )> MaintainStockTablesNeedingNewBill = [];
         public List<(Bill_Production Bill, int RepeatCount)> BillsNeedingRepeatCountUpdate = [];
+        public List<Bill_Production> BillsNeedingForeverMode = [];
+
+        private List<SavedRepeatCount<Building_WorkTable>>? _savedNewBills;
+        private List<SavedRepeatCount<Bill_Production>>? _savedRepeatCounts;
+
+        // DeadBillsToForget isn't saved, since the job doesn't save the bills in it either.
+        public void ExposeData()
+        {
+            Scribe_WorkData.LookReferences(
+                ref OutOfScopeBillsToRemove,
+                "outOfScopeBillsToRemove",
+                IsUsable
+            );
+            Scribe_WorkData.LookReferences(
+                ref WorkTablesNeedingNewBill,
+                "workTablesNeedingNewBill",
+                IsUsable
+            );
+            Scribe_WorkData.LookReferences(ref BillsToActivate, "billsToActivate", IsUsable);
+            Scribe_WorkData.LookReferences(ref BillsToSuspend, "billsToSuspend", IsUsable);
+            Scribe_WorkData.LookReferences(
+                ref BillsNeedingSkillRangeUpdate,
+                "billsNeedingSkillRangeUpdate",
+                IsUsable
+            );
+            Scribe_WorkData.LookReferences(
+                ref BillsNeedingIngredientRadiusUpdate,
+                "billsNeedingIngredientRadiusUpdate",
+                IsUsable
+            );
+            Scribe_WorkData.LookReferences(
+                ref BillsNeedingStoreModeUpdate,
+                "billsNeedingStoreModeUpdate",
+                IsUsable
+            );
+            Scribe_WorkData.LookReferences(
+                ref BillsNeedingIngredientFilterUpdate,
+                "billsNeedingIngredientFilterUpdate",
+                IsUsable
+            );
+            Scribe_WorkData.LookReferences(
+                ref BillsNeedingForeverMode,
+                "billsNeedingForeverMode",
+                IsUsable
+            );
+            Scribe_WorkData.LookPlan(
+                ref MaintainStockTablesNeedingNewBill,
+                ref _savedNewBills,
+                "maintainStockTablesNeedingNewBill",
+                p =>
+                    IsUsable(p.Table)
+                        ? new() { Target = p.Table, RepeatCount = p.RepeatCount }
+                        : null,
+                s => s.Target is { } table ? (table, s.RepeatCount) : null
+            );
+            Scribe_WorkData.LookPlan(
+                ref BillsNeedingRepeatCountUpdate,
+                ref _savedRepeatCounts,
+                "billsNeedingRepeatCountUpdate",
+                p =>
+                    IsUsable(p.Bill)
+                        ? new() { Target = p.Bill, RepeatCount = p.RepeatCount }
+                        : null,
+                s => s.Target is { } bill ? (bill, s.RepeatCount) : null
+            );
+        }
+
+        private static bool IsUsable(Bill_Production bill) => !bill.DeletedOrDereferenced;
+
+        private static bool IsUsable(Building_WorkTable workTable) => workTable.Spawned;
     }
 
     private List<Bill_Production> _managedBills = [];
 
     public IReadOnlyList<Bill_Production> ManagedBills => _managedBills;
+
+    /// <summary>
+    /// <see cref="ManagedBills"/> without the bills that were deleted, or whose work table was
+    /// destroyed, since <see cref="GatherJobDataCoroutine"/> last pruned them.
+    /// </summary>
+    public IEnumerable<Bill_Production> LiveManagedBills =>
+        _managedBills.Where(b => !b.DeletedOrDereferenced);
 
     /// <summary>
     /// Finds the job among <paramref name="jobs"/> whose managed items (as given by
@@ -315,6 +414,18 @@ internal sealed class ManagerJob_Production
         TItem item
     )
         where TJob : class => jobs.FirstOrDefault(j => managedItemsSelector(j).Contains(item));
+
+    /// <summary>
+    /// The production job on <paramref name="bill"/>'s map that manages it, if any.
+    /// </summary>
+    internal static ManagerJob_Production? FindManagingJob(Bill? bill) =>
+        bill is Bill_Production production && production.Map is { } map
+            ? FindOwningJob(
+                Manager.For(map).JobTracker.JobsOfType<ManagerJob_Production>(),
+                j => j.ManagedBills,
+                production
+            )
+            : null;
 
     private RecipeDef? _recipe;
 
@@ -359,8 +470,9 @@ internal sealed class ManagerJob_Production
 
             _mode = value;
             var supportedOps = SupportedOpsForMode(_mode);
-            TriggerThreshold.RestrictSupportedOps(supportedOps);
+            // Op is set first so RestrictSupportedOps never sees an unsupported op and warns.
             TriggerThreshold.Op = supportedOps[0];
+            TriggerThreshold.RestrictSupportedOps(supportedOps);
             ConfigureThresholdTriggerFilter();
         }
     }
@@ -382,6 +494,7 @@ internal sealed class ManagerJob_Production
                 Trigger_Threshold.Ops.LowerThan,
                 Trigger_Threshold.Ops.Equals,
                 Trigger_Threshold.Ops.NotEquals,
+                Trigger_Threshold.Ops.NoThreshold,
             ];
 
     public WorkbenchAssignmentMode AssignmentMode = WorkbenchAssignmentMode.All;
@@ -395,7 +508,27 @@ internal sealed class ManagerJob_Production
     /// <see cref="RecipeDef.workSkill"/> — matches vanilla's own <c>Dialog_BillConfig</c>, which
     /// hides the control entirely otherwise.
     /// </summary>
-    public IntRange AllowedSkillRange = new(0, 20);
+    public IntRange AllowedSkillRange = new(0, MaxAllowedSkillLevel());
+
+    /// <summary>
+    /// Upper bound of <see cref="AllowedSkillRange"/>'s slider and default maximum of new jobs;
+    /// replaced by integrations with mods that raise the skill level cap.
+    /// </summary>
+    public static Func<int> MaxAllowedSkillLevel = () => SkillRecord.MaxLevel;
+
+    /// <summary>
+    /// Raises <paramref name="range"/>'s maximum to <paramref name="newCap"/> if it sits at
+    /// <paramref name="oldCap"/>, so a range that allowed every level keeps doing so.
+    /// </summary>
+    internal static IntRange RaiseSkillRangeCap(IntRange range, int oldCap, int newCap) =>
+        range.max == oldCap ? new IntRange(range.min, newCap) : range;
+
+    /// <summary>
+    /// Applies <see cref="RaiseSkillRangeCap"/> to <see cref="AllowedSkillRange"/>; called by
+    /// integrations when <see cref="MaxAllowedSkillLevel"/> changes.
+    /// </summary>
+    public void OnMaxAllowedSkillLevelChanged(int oldCap, int newCap) =>
+        AllowedSkillRange = RaiseSkillRangeCap(AllowedSkillRange, oldCap, newCap);
 
     /// <summary>
     /// Mirrors <see cref="Bill.ingredientSearchRadius"/>, applied to every bill this job manages.
@@ -416,6 +549,16 @@ internal sealed class ManagerJob_Production
     /// same as vanilla's own <c>Bill_Production.storeGroup</c>.
     /// </summary>
     public ISlotGroup? StoreGroup;
+
+    /// <summary>
+    /// <see cref="StoreMode"/>'s label, with <see cref="StoreGroup"/>'s name filled in.
+    /// </summary>
+    public string StoreModeLabel =>
+        string.Format(
+            CultureInfo.InvariantCulture,
+            StoreMode.LabelCap,
+            StoreGroup != null ? SlotGroup.GetGroupLabel(StoreGroup) : ""
+        );
 
     /// <summary>
     /// Which of <see cref="Recipe"/>'s raw-material options managed bills are actually allowed to
@@ -445,6 +588,172 @@ internal sealed class ManagerJob_Production
     /// </summary>
     public bool SyncFilterAndAllowed = true;
 
+    /// <summary>
+    /// Whether <see cref="ProductionMode.ConsumeSurplus"/>'s trigger is checked against each of
+    /// <see cref="Recipe"/>'s ingredient slots on its own (every slot's stock must satisfy the
+    /// threshold) instead of against the combined stock of everything in
+    /// <see cref="Trigger_Threshold.ThresholdFilter"/>. Has no effect in other modes.
+    /// </summary>
+    public bool ConsumeSurplusPerIngredient;
+
+    /// <summary>
+    /// The threshold-filter-allowed defs for each of <paramref name="recipe"/>'s ingredient slots,
+    /// in slot order; slots with no threshold-allowed def are omitted. Pure function, kept
+    /// separate from <see cref="GatherJobDataCoroutine"/> so it's unit-testable.
+    /// </summary>
+    internal static List<List<ThingDef>> ThresholdIngredientSlots(
+        RecipeDef recipe,
+        ThingFilter thresholdFilter
+    )
+    {
+        var options = AllRecipeIngredientOptions(recipe).ToHashSet();
+        return
+        [
+            .. recipe
+                .ingredients.Select(slot =>
+                    slot.filter.AllowedThingDefs.Where(d =>
+                            options.Contains(d) && thresholdFilter.Allows(d)
+                        )
+                        .ToList()
+                )
+                .Where(defs => defs.Count > 0),
+        ];
+    }
+
+    /// <summary>
+    /// Whether every count in <paramref name="slotCounts"/> satisfies <paramref name="isActive"/>.
+    /// Pure function, kept separate from <see cref="GatherJobDataCoroutine"/> so it's
+    /// unit-testable.
+    /// </summary>
+    internal static bool AllSlotsActive(IEnumerable<int> slotCounts, Func<int, bool> isActive) =>
+        slotCounts.All(isActive);
+
+    private bool IsTriggerActive()
+    {
+        if (
+            _mode != ProductionMode.ConsumeSurplus
+            || !ConsumeSurplusPerIngredient
+            || !TriggerThreshold.HasThreshold
+        )
+        {
+            return TriggerThreshold.State;
+        }
+
+        var slots = ThresholdIngredientSlots(Recipe!, TriggerThreshold.ThresholdFilter);
+        if (slots.Count == 0)
+        {
+            return TriggerThreshold.State;
+        }
+
+        var counts = slots.Select(defs =>
+        {
+            var filter = new ThingFilter();
+            foreach (var def in defs)
+            {
+                filter.SetAllow(def, true);
+            }
+            return Manager.map.CountProducts(
+                filter,
+                TriggerThreshold.Stockpile,
+                TriggerThreshold.CountAllOnMap,
+                TriggerThreshold.CountInstalledBuildings
+            );
+        });
+        return AllSlotsActive(counts, c => !TriggerThreshold.DoesCountMeetTarget(c));
+    }
+
+    /// <summary>
+    /// Per-job overrides of <see cref="ManagerSettings_Production.ReservedStock"/> — how many of a
+    /// given raw material this job's bills should never consume, regardless of the mod-wide
+    /// default. Only ingredients actually worth tuning per job need an entry here; every other
+    /// ingredient falls back to the global default (see <see cref="GetEffectiveReservedStock"/>).
+    /// </summary>
+    public Dictionary<ThingDef, int> ReservedStockOverrides = [];
+
+    /// <summary>
+    /// How many of <paramref name="thingDef"/> this job's bills should never consume — its
+    /// <see cref="ReservedStockOverrides"/> entry if one exists, otherwise the mod-wide
+    /// <see cref="ManagerSettings_Production.ReservedStock"/> default, or <c>0</c> if neither
+    /// configures a reserve for it.
+    /// </summary>
+    public int GetEffectiveReservedStock(ThingDef thingDef) =>
+        ReservedStockOverrides.TryGetValue(thingDef, out var overrideAmount)
+            ? overrideAmount
+            : ManagerSettings.ReservedStock.GetValueOrDefault(thingDef, 0);
+
+    /// <summary>
+    /// The largest number of <paramref name="recipe"/> iterations that could run without dropping
+    /// <paramref name="ingredientDef"/>'s stock (<paramref name="availableCount"/>) below
+    /// <paramref name="reservedAmount"/> — the per-ingredient counterpart to
+    /// <see cref="SharesToIterations"/>'s per-output view of the same recipe. Pure function, kept
+    /// separate from <see cref="GatherJobDataCoroutine"/> so it's unit-testable.
+    /// </summary>
+    /// <returns>
+    /// <see cref="int.MaxValue"/> if <paramref name="reservedAmount"/> is zero or negative (no
+    /// reserve configured) or <paramref name="recipe"/> doesn't actually consume
+    /// <paramref name="ingredientDef"/> at all, so callers can <see cref="Math.Min(int, int)"/> it
+    /// against another cap without special-casing "no reserve" separately.
+    /// </returns>
+    internal static int MaxIterationsWithinReserve(
+        RecipeDef recipe,
+        ThingDef ingredientDef,
+        int availableCount,
+        int reservedAmount
+    )
+    {
+        if (reservedAmount <= 0)
+        {
+            return int.MaxValue;
+        }
+
+        var perIteration = IngredientCountPerIteration(recipe, [ingredientDef]);
+        if (perIteration <= 0)
+        {
+            return int.MaxValue;
+        }
+
+        var usable = Math.Max(0, availableCount - reservedAmount);
+        return usable / perIteration;
+    }
+
+    /// <summary>
+    /// The largest number of <see cref="Recipe"/> iterations this job's bills could still run
+    /// without dropping any of <see cref="AllowedIngredients"/> below its
+    /// <see cref="GetEffectiveReservedStock"/> reserve — <see cref="int.MaxValue"/> if none of
+    /// them has a reserve configured. Counts every reserved ingredient's current stock across the
+    /// whole map (not just this job's own trigger stockpile), since a reserve is a colony-wide
+    /// safety net ("leave enough steel for other things"), not something scoped to wherever this
+    /// job happens to be counting its own output from.
+    /// </summary>
+    private int ReserveCappedIterations(RecipeDef recipe)
+    {
+        var cap = int.MaxValue;
+        foreach (var ingredientDef in AllowedIngredients)
+        {
+            var reserved = GetEffectiveReservedStock(ingredientDef);
+            if (reserved <= 0)
+            {
+                continue;
+            }
+
+            var filter = new ThingFilter();
+            filter.SetAllow(ingredientDef, true);
+            // Bills can only use packed buildings as ingredients.
+            var available = Manager.map.CountProducts(
+                filter,
+                stockpile: null,
+                countAllOnMap: true,
+                countInstalledBuildings: false
+            );
+
+            cap = Math.Min(
+                cap,
+                MaxIterationsWithinReserve(recipe, ingredientDef, available, reserved)
+            );
+        }
+        return cap;
+    }
+
     private string? _tmpWorkbenchAreaLabel;
 
     /// <summary>
@@ -452,6 +761,25 @@ internal sealed class ManagerJob_Production
     /// regardless of <see cref="AssignmentMode"/>. Used both to compute which work tables are
     /// actually in scope and to populate the "Specific" mode picker in the tab.
     /// </summary>
+    /// <summary>
+    /// Whether any of <paramref name="trackedDefs"/> has a quality, i.e. whether
+    /// <see cref="CountedQualityRange"/> can affect which of them are counted.
+    /// </summary>
+    internal static bool AnyHasQuality(IEnumerable<ThingDef> trackedDefs) =>
+        trackedDefs.Any(thingDef => thingDef.HasComp<CompQuality>());
+
+    /// <summary>
+    /// The quality levels an item must be within to count toward
+    /// <see cref="Trigger_Threshold.TargetCount"/>; items without a quality always count. Stored
+    /// on <see cref="Trigger_Threshold.ThresholdFilter"/>, which
+    /// <see cref="ConfigureThresholdTriggerFilter"/> re-derives without touching it.
+    /// </summary>
+    public QualityRange CountedQualityRange
+    {
+        get => TriggerThreshold.ThresholdFilter.AllowedQualityLevels;
+        set => TriggerThreshold.ThresholdFilter.AllowedQualityLevels = value;
+    }
+
     public IEnumerable<Building_WorkTable> AllEligibleWorkTables
     {
         get
@@ -561,9 +889,7 @@ internal sealed class ManagerJob_Production
 
     /// <summary>
     /// Every <see cref="ThingDef"/> that could satisfy any of <paramref name="recipe"/>'s
-    /// ingredients — including fixed ingredients, since <see cref="IngredientCount.IsFixedIngredient"/>
-    /// is just the case where its own <see cref="IngredientCount.filter"/> happens to allow
-    /// exactly one def. This is the raw-material counterpart to <see cref="RecipeProductResolver"/>,
+    /// ingredients. This is the raw-material counterpart to <see cref="RecipeProductResolver"/>,
     /// which resolves what a recipe produces instead of what it consumes. Used both to seed
     /// <see cref="ProductionMode.ConsumeSurplus"/>'s trigger filter (<see cref="ConfigureIngredientFilter"/>)
     /// and to default <see cref="AllowedIngredients"/>.
@@ -575,15 +901,51 @@ internal sealed class ManagerJob_Production
     /// search always applies both, so this must too, or the UI ends up offering ingredients (like
     /// mechanoid corpses) that the bill would never actually accept.
     /// </para>
+    /// <para>
+    /// A slot where <see cref="IngredientCount.IsFixedIngredient"/> is true (its own filter allows
+    /// exactly one def, as generated for a plain cost-list ingredient like a weapon's steel/
+    /// component cost) skips the <see cref="RecipeDef.fixedIngredientFilter"/> check entirely,
+    /// mirroring vanilla's own <c>IsFixedIngredient || fixedIngredientFilter.Allows(...)</c> gate.
+    /// <see cref="RecipeDef.fixedIngredientFilter"/> is only ever populated for stuff-based
+    /// ingredients (a thing made from a stuff category); a generated recipe with no stuff
+    /// ingredient leaves it as its default, allow-nothing <see cref="ThingFilter"/>, so consulting
+    /// it for a fixed ingredient would wrongly exclude that ingredient entirely.
+    /// </para>
+    /// <para>
+    /// Vanilla never leaves <see cref="RecipeDef.fixedIngredientFilter"/> null, but another mod
+    /// can (in code, or with <c>IsNull="true"</c> in XML); a null filter imposes no restriction,
+    /// as in vanilla's own null-tolerant <c>Bill.ExposeData</c>.
+    /// </para>
     /// </summary>
     internal static IEnumerable<ThingDef> AllRecipeIngredientOptions(RecipeDef recipe) =>
         recipe
-            .ingredients.SelectMany(ingredient => ingredient.filter.AllowedThingDefs)
-            .Where(thingDef =>
-                recipe.fixedIngredientFilter == null
-                || recipe.fixedIngredientFilter.Allows(thingDef)
+            .ingredients.SelectMany(ingredient =>
+                ingredient.IsFixedIngredient
+                    ? ingredient.filter.AllowedThingDefs
+                    : ingredient.filter.AllowedThingDefs.Where(thingDef =>
+                        recipe.fixedIngredientFilter?.Allows(thingDef) ?? true
+                    )
             )
             .Distinct();
+
+    /// <summary>
+    /// The subset of <see cref="AllRecipeIngredientOptions"/> a player can actually choose to
+    /// allow or disallow via <see cref="AllowedIngredients"/>: excludes any <see cref="ThingDef"/>
+    /// named by a fixed (<see cref="IngredientCount.IsFixedIngredient"/>) ingredient slot, since
+    /// that ingredient is always required — e.g. a sniper rifle can't be made while disallowing
+    /// components, so there's nothing to toggle. Reserved stock still uses
+    /// <see cref="AllRecipeIngredientOptions"/> directly, since reserving stock of a fixed
+    /// ingredient is exactly the point.
+    /// </summary>
+    internal static IEnumerable<ThingDef> OptionalRecipeIngredientOptions(RecipeDef recipe)
+    {
+        var fixedIngredients = recipe
+            .ingredients.Where(ingredient => ingredient.IsFixedIngredient)
+            .SelectMany(ingredient => ingredient.filter.AllowedThingDefs)
+            .ToHashSet();
+        return AllRecipeIngredientOptions(recipe)
+            .Where(thingDef => !fixedIngredients.Contains(thingDef));
+    }
 
     /// <summary>
     /// Groups <paramref name="ingredients"/> by the category directly above each item, i.e.
@@ -813,6 +1175,19 @@ internal sealed class ManagerJob_Production
     /// </summary>
     internal static int EffectiveLinkedDemandBufferCount(int bufferCount, int targetCount) =>
         Math.Min(bufferCount, targetCount);
+
+    /// <summary>
+    /// How many of this job's own product its linked producers should keep ingredient stock for:
+    /// <see cref="LinkedDemandBufferCount"/>, limited to the target count if there is a
+    /// threshold.
+    /// </summary>
+    public int LinkedDemandCount =>
+        TriggerThreshold.HasThreshold
+            ? EffectiveLinkedDemandBufferCount(
+                LinkedDemandBufferCount,
+                TriggerThreshold.TargetCount
+            )
+            : LinkedDemandBufferCount;
 
     /// <summary>
     /// How many raw items are needed per iteration of <paramref name="recipe"/> to satisfy every
@@ -1063,12 +1438,15 @@ internal sealed class ManagerJob_Production
         }
     }
 
+    // The nulls keep a workbench or job from being mistaken for the next setting's value.
+    public override IEnumerable<object?> SettingsLeftOutOfExport =>
+        [.. SpecificWorkbenches, null, .. LinkedProducers, null, StoreGroup];
+
     public override void ExposeData()
     {
         base.ExposeData();
 
         Scribe_Defs.Look(ref _recipe, "recipe");
-        Scribe_Collections.Look(ref _managedBills, "managedBills", LookMode.Reference);
         Scribe_Values.Look(ref _mode, "mode", ProductionMode.MaintainStock);
         if (Scribe.mode == LoadSaveMode.PostLoadInit)
         {
@@ -1100,6 +1478,14 @@ internal sealed class ManagerJob_Production
         Scribe_Collections.Look(ref AllowedIngredients, "allowedIngredients", LookMode.Def);
         Scribe_Values.Look(ref Sync, "sync", Utilities.SyncDirection.AllowedToFilter);
         Scribe_Values.Look(ref SyncFilterAndAllowed, "syncFilterAndAllowed", true);
+        Scribe_Values.Look(ref ConsumeSurplusPerIngredient, "consumeSurplusPerIngredient");
+        Scribe_Collections.Look(
+            ref ReservedStockOverrides,
+            "reservedStockOverrides",
+            LookMode.Def,
+            LookMode.Value
+        );
+        ReservedStockOverrides ??= [];
         Scribe_Defs.Look(ref StoreMode, "storeMode");
         StoreMode ??= BillStoreModeDefOf.BestStockpile;
 
@@ -1113,6 +1499,18 @@ internal sealed class ManagerJob_Production
 
         if (Manager.ScribeSameMapData)
         {
+            if (Scribe.mode == LoadSaveMode.Saving)
+            {
+                // A dead bill isn't saved with any work table, so a reference to it couldn't
+                // be resolved on load.
+                var liveManagedBills = LiveManagedBills.ToList();
+                Scribe_Collections.Look(ref liveManagedBills, "managedBills", LookMode.Reference);
+            }
+            else
+            {
+                Scribe_Collections.Look(ref _managedBills, "managedBills", LookMode.Reference);
+            }
+
             Scribe_References.Look(ref WorkbenchArea, "workbenchArea");
             Scribe_Collections.Look(
                 ref SpecificWorkbenches,
@@ -1124,6 +1522,14 @@ internal sealed class ManagerJob_Production
             // (same reasoning as SpecificWorkbenches just above) — deliberately not scribed on
             // cross-map import, and lost the same way SpecificWorkbenches is.
             Scribe_Collections.Look(ref LinkedProducers, "linkedProducers", LookMode.Reference);
+
+            // References to bills, work tables or jobs that no longer exist load as null.
+            if (Scribe.mode == LoadSaveMode.PostLoadInit)
+            {
+                _ = _managedBills.RemoveAll(b => b == null);
+                _ = SpecificWorkbenches.RemoveWhere(wt => wt == null);
+                _ = LinkedProducers.RemoveWhere(j => j == null);
+            }
 
             // ISlotGroup itself isn't directly referenceable; mirrors vanilla
             // Bill_Production.SaveSlotReferencable/LoadSlotReferencable, which scribes either
@@ -1287,6 +1693,7 @@ internal sealed class ManagerJob_Production
         workData.BillsNeedingIngredientFilterUpdate.AddRange(
             liveManagedBills.Where(b =>
                 BillNeedsIngredientFilterUpdate(
+                    Recipe,
                     b.ingredientFilter.AllowedThingDefs,
                     AllowedIngredients
                 )
@@ -1306,7 +1713,9 @@ internal sealed class ManagerJob_Production
             var myOutputs = ResolvedOutputDefs(Recipe).ToHashSet();
             var linkedConsumers = Manager
                 .JobTracker.JobsOfType<ManagerJob_Production>()
-                .Where(consumer => consumer.LinkedProducers.Contains(this))
+                .Where(consumer =>
+                    consumer.Recipe != null && consumer.LinkedProducers.Contains(this)
+                )
                 .ToList();
 
             if (AutoTargetFromLinks)
@@ -1316,10 +1725,7 @@ internal sealed class ManagerJob_Production
                     .Select(consumer =>
                         ComputeIngredientDemand(
                             consumer.Recipe!,
-                            EffectiveLinkedDemandBufferCount(
-                                consumer.LinkedDemandBufferCount,
-                                consumer.TriggerThreshold.TargetCount
-                            ),
+                            consumer.LinkedDemandCount,
                             consumer.AllowedIngredients.Where(myOutputs.Contains)
                         )
                     );
@@ -1365,17 +1771,23 @@ internal sealed class ManagerJob_Production
             }
         }
 
-        var triggerActive = TriggerThreshold.State;
+        var reserveCappedIterations = ReserveCappedIterations(Recipe);
+        var triggerActive = IsTriggerActive() && reserveCappedIterations > 0;
         JobState = triggerActive ? ManagerJobState.Active : ManagerJobState.Completed;
 
         jobLog.AddDetail(
-            "ColonyManagerRedux.Production.Logs.CurrentCount".Translate(
+            LanguageData.Production.Logs.CurrentCount(
                 TriggerThreshold.GetCurrentCount(),
-                TriggerThreshold.TargetCount
+                TriggerThreshold.TargetCountLabel
             )
         );
 
-        if (Mode == ProductionMode.MaintainStock)
+        // Without a threshold there is no shortfall to schedule, so bills run forever, unless a
+        // reserve limits how many iterations may run.
+        if (
+            Mode == ProductionMode.MaintainStock
+            && (TriggerThreshold.HasThreshold || reserveCappedIterations < int.MaxValue)
+        )
         {
             // Exact-fill scheduling: split the shortfall across every in-scope table and push
             // each table's share to its bill as a RepeatCount, rather than letting every table
@@ -1384,11 +1796,19 @@ internal sealed class ManagerJob_Production
             // polls. Recomputed from fresh stock counts every pass, so both an uneven starting
             // point and a variable-yield recipe's inexact YieldPerIteration estimate
             // self-correct over successive passes instead of compounding.
-            var shortfall = Math.Max(
-                0,
-                TriggerThreshold.TargetCount - TriggerThreshold.GetCurrentCount()
-            );
+            var shortfall = TriggerThreshold.HasThreshold
+                ? Math.Max(0, TriggerThreshold.TargetCount - TriggerThreshold.GetCurrentCount())
+                : int.MaxValue;
             var yieldPerIteration = YieldPerIteration(Recipe);
+
+            // Never schedule more than ReservedStock (global or per-job, see
+            // GetEffectiveReservedStock) allows a reserved ingredient to give up, on top of the
+            // output-side shortfall computed above.
+            if (reserveCappedIterations < int.MaxValue)
+            {
+                shortfall = Math.Min(shortfall, reserveCappedIterations * yieldPerIteration);
+            }
+
             var shares = SplitShortfall(shortfall, inScopeWorkTables.Count);
 
             for (var i = 0; i < inScopeWorkTables.Count; i++)
@@ -1404,7 +1824,7 @@ internal sealed class ManagerJob_Production
                     // share of the shortfall.
                     if (iterations > 0)
                     {
-                        workData.MaintainStockTablesNeedingNewBill[workTable] = iterations;
+                        workData.MaintainStockTablesNeedingNewBill.Add((workTable, iterations));
                     }
                     continue;
                 }
@@ -1426,6 +1846,11 @@ internal sealed class ManagerJob_Production
             foreach (var workTable in inScopeWorkTables)
             {
                 var managedBill = liveManagedBills.Find(b => b.billStack == workTable.billStack);
+
+                if (managedBill != null && managedBill.repeatMode != BillRepeatModeDefOf.Forever)
+                {
+                    workData.BillsNeedingForeverMode.Add(managedBill);
+                }
 
                 switch (
                     DecideBillAction(
@@ -1467,92 +1892,150 @@ internal sealed class ManagerJob_Production
                     ExecuteJobDataCoroutine
             );
 
-        foreach (var bill in data.DeadBillsToForget)
+        foreach (var bill in Utilities_Planning.TakeEach(data.DeadBillsToForget))
         {
             _ = _managedBills.Remove(bill);
         }
 
-        foreach (var bill in data.OutOfScopeBillsToRemove)
+        foreach (var bill in Utilities_Planning.TakeEach(data.OutOfScopeBillsToRemove))
         {
             if (!bill.DeletedOrDereferenced)
             {
+                AddBillDetail(jobLog, "BillRemoved", bill);
                 bill.billStack.Delete(bill);
+                workDone.Value = true;
             }
             _ = _managedBills.Remove(bill);
-            workDone.Value = true;
         }
 
-        foreach (var workTable in data.WorkTablesNeedingNewBill)
+        // The gather ran some time ago, so tables and bills it saw may have been removed since.
+        foreach (
+            var workTable in Utilities_Planning
+                .TakeEach(data.WorkTablesNeedingNewBill)
+                .Where(wt => wt.Spawned)
+        )
         {
             var bill = AddManagedBill(workTable);
             bill.repeatMode = BillRepeatModeDefOf.Forever;
             workDone.Value = true;
 
             jobLog.AddDetail(
-                "ColonyManagerRedux.Production.Logs.BillAdded".Translate(
-                    Recipe!.LabelCap,
-                    workTable.LabelCap
-                )
+                LanguageData.Production.Logs.BillAdded(Recipe!.LabelCap, workTable.LabelCap)
             );
 
             yield return new ResumeAfterTicks(ticksBetweenOperations);
         }
 
-        foreach (var (workTable, repeatCount) in data.MaintainStockTablesNeedingNewBill)
+        foreach (
+            var (workTable, repeatCount) in Utilities_Planning.TakeEach(
+                data.MaintainStockTablesNeedingNewBill
+            )
+        )
         {
+            if (!workTable.Spawned)
+            {
+                continue;
+            }
+
             var bill = AddManagedBill(workTable);
             bill.repeatMode = BillRepeatModeDefOf.RepeatCount;
             bill.repeatCount = repeatCount;
             workDone.Value = true;
 
             jobLog.AddDetail(
-                "ColonyManagerRedux.Production.Logs.BillAdded".Translate(
-                    Recipe!.LabelCap,
-                    workTable.LabelCap
-                )
+                LanguageData.Production.Logs.BillAdded(Recipe!.LabelCap, workTable.LabelCap)
             );
 
             yield return new ResumeAfterTicks(ticksBetweenOperations);
         }
 
-        foreach (var (bill, repeatCount) in data.BillsNeedingRepeatCountUpdate)
+        foreach (
+            var (bill, repeatCount) in Utilities_Planning.TakeEach(
+                data.BillsNeedingRepeatCountUpdate
+            )
+        )
         {
+            if (bill.DeletedOrDereferenced)
+            {
+                continue;
+            }
+            AddBillDetail(jobLog, "BillRepeatCountSet", bill, repeatCount);
             bill.repeatMode = BillRepeatModeDefOf.RepeatCount;
             bill.repeatCount = repeatCount;
-            // MaintainStock no longer uses suspend/resume (a repeatCount of 0 already leaves
-            // the bench idle) — but a bill migrating from the old Forever+suspend mechanism, or
-            // one left suspended from before, still needs to be unsuspended so RepeatCount mode
-            // can actually take over.
+            // A repeatCount of 0 already leaves the bench idle, so a bill saved suspended
+            // (e.g. by an earlier version's Forever+suspend mechanism) is unsuspended so
+            // RepeatCount mode can take over.
             bill.suspended = false;
             workDone.Value = true;
         }
 
-        foreach (var bill in data.BillsToActivate)
+        foreach (
+            var bill in Utilities_Planning
+                .TakeEach(data.BillsNeedingForeverMode)
+                .Where(b => !b.DeletedOrDereferenced)
+        )
         {
+            AddBillDetail(jobLog, "BillRepeatForeverSet", bill);
+            bill.repeatMode = BillRepeatModeDefOf.Forever;
+            workDone.Value = true;
+        }
+
+        foreach (
+            var bill in Utilities_Planning
+                .TakeEach(data.BillsToActivate)
+                .Where(b => !b.DeletedOrDereferenced)
+        )
+        {
+            AddBillDetail(jobLog, "BillResumed", bill);
             bill.suspended = false;
             workDone.Value = true;
         }
 
-        foreach (var bill in data.BillsToSuspend)
+        foreach (
+            var bill in Utilities_Planning
+                .TakeEach(data.BillsToSuspend)
+                .Where(b => !b.DeletedOrDereferenced)
+        )
         {
+            AddBillDetail(jobLog, "BillSuspended", bill);
             bill.suspended = true;
             workDone.Value = true;
         }
 
-        foreach (var bill in data.BillsNeedingSkillRangeUpdate)
+        foreach (
+            var bill in Utilities_Planning
+                .TakeEach(data.BillsNeedingSkillRangeUpdate)
+                .Where(b => !b.DeletedOrDereferenced)
+        )
         {
+            AddBillDetail(jobLog, "BillSkillRangeSet", bill, AllowedSkillRange.ToString());
             bill.allowedSkillRange = AllowedSkillRange;
             workDone.Value = true;
         }
 
-        foreach (var bill in data.BillsNeedingIngredientRadiusUpdate)
+        foreach (
+            var bill in Utilities_Planning
+                .TakeEach(data.BillsNeedingIngredientRadiusUpdate)
+                .Where(b => !b.DeletedOrDereferenced)
+        )
         {
+            AddBillDetail(
+                jobLog,
+                "BillIngredientRadiusSet",
+                bill,
+                IngredientSearchRadius.ToString("F0", CultureInfo.InvariantCulture)
+            );
             bill.ingredientSearchRadius = IngredientSearchRadius;
             workDone.Value = true;
         }
 
-        foreach (var bill in data.BillsNeedingStoreModeUpdate)
+        foreach (
+            var bill in Utilities_Planning
+                .TakeEach(data.BillsNeedingStoreModeUpdate)
+                .Where(b => !b.DeletedOrDereferenced)
+        )
         {
+            AddBillDetail(jobLog, "BillStoreModeSet", bill, StoreModeLabel);
             bill.SetStoreMode(
                 StoreMode,
                 StoreMode == BillStoreModeDefOf.SpecificStockpile ? StoreGroup : null
@@ -1560,10 +2043,30 @@ internal sealed class ManagerJob_Production
             workDone.Value = true;
         }
 
-        foreach (var bill in data.BillsNeedingIngredientFilterUpdate)
+        foreach (
+            var bill in Utilities_Planning
+                .TakeEach(data.BillsNeedingIngredientFilterUpdate)
+                .Where(b => !b.DeletedOrDereferenced)
+        )
         {
+            AddBillDetail(jobLog, "BillIngredientsSet", bill);
             ApplyAllowedIngredients(bill);
             workDone.Value = true;
         }
+    }
+
+    private static void AddBillDetail(
+        ManagerLog jobLog,
+        string key,
+        Bill_Production bill,
+        NamedArgument? extra = null
+    )
+    {
+        var table = bill.billStack.billGiver as Thing;
+        var fullKey = $"ColonyManagerRedux.Production.Logs.{key}";
+        var text = extra is { } value
+            ? fullKey.Translate(bill.recipe.LabelCap, table?.LabelCap ?? "", value)
+            : fullKey.Translate(bill.recipe.LabelCap, table?.LabelCap ?? "");
+        jobLog.AddDetail(text, table ?? LocalTargetInfo.Invalid);
     }
 }

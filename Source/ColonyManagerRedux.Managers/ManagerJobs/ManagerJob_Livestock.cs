@@ -1,6 +1,6 @@
 ﻿// ManagerJob_Livestock.cs
 // Copyright Karel Kroeze, 2020-2020
-// Copyright (c) 2024–2025 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 using System.Text;
 using Verse.AI;
@@ -11,54 +11,12 @@ namespace ColonyManagerRedux.Managers;
 [HotSwappable]
 [CoroutineSettingsType]
 internal sealed partial class ManagerJob_Livestock
-    : ManagerJob<ManagerSettings_Livestock, ManagerJob_Livestock.LivestockWorkData>
+    : ManagerJob<
+        ManagerSettings,
+        ManagerDefaultSettings_Livestock,
+        ManagerJob_Livestock.LivestockWorkData
+    >
 {
-    // What GatherJobDataCoroutine decides needs to happen; ExecuteJobDataCoroutine applies it.
-    // Unlike some other migrated jobs, Livestock doesn't branch on a single "Kind" - culling,
-    // training, area restriction, follow settings, and taming are independent concerns that are
-    // all considered on every run, so each gets its own decision list here. No field here should
-    // ever be read as a signal that a change has already happened.
-    internal sealed class LivestockWorkData
-    {
-        // Kind == culling
-        public List<(
-            Pawn Animal,
-            AgeAndSex AgeSex,
-            int AnimalCountAfter,
-            int Target
-        )> AnimalsToCull = [];
-        public List<(
-            Pawn Animal,
-            AgeAndSex AgeSex,
-            int AnimalCountAfter,
-            int Target
-        )> CullingsToStop = [];
-
-        // training
-        public List<(Pawn Animal, TrainableDef Def, bool Wanted)> TrainingsToSet = [];
-
-        // area restriction
-        public List<(Pawn Animal, Area? Area, AreaAssignReason Reason)> AreasToSet = [];
-
-        // follow settings
-        public List<(Pawn Animal, Pawn? Master)> MastersToSet = [];
-        public List<(Pawn Animal, bool Drafted, bool Fieldwork)> FollowSettingsToSet = [];
-
-        // taming
-        public List<(
-            Pawn Animal,
-            AgeAndSex AgeSex,
-            int AnimalCountAfter,
-            int Target
-        )> AnimalsToTame = [];
-        public List<(
-            Pawn Animal,
-            AgeAndSex AgeSex,
-            int AnimalCountAfter,
-            int Target
-        )> TamingsToStop = [];
-    }
-
     /// <summary>
     /// Which UI-facing reason an area assignment in <see cref="LivestockWorkData.AreasToSet"/>
     /// was made for; used to build the matching log message once the mutation is actually
@@ -159,7 +117,51 @@ internal sealed partial class ManagerJob_Livestock
         Butcher,
         Release,
         Sterilize,
+
+        /// <summary>
+        /// Animals are marked for the map's <see cref="ManagerJob_Trading"/> to sell.
+        /// </summary>
+        Trade,
     }
+
+    /// <summary>Why animals marked for trade aren't being sold.</summary>
+    public enum TradeCullingBlocker
+    {
+        TradingJobSuspended,
+
+        /// <summary>
+        /// The map has no Trading job, and none is created while the manager is disabled.
+        /// </summary>
+        TradingManagerDisabled,
+    }
+
+    /// <summary>How stored meat affects butchering, see <see cref="MeatMode"/>.</summary>
+    public enum LivestockMeatMode
+    {
+        /// <summary>Stored meat doesn't affect butchering.</summary>
+        Off,
+
+        /// <summary>Animals above the target counts are only butchered while meat is low.</summary>
+        OnlyWhenLowOnMeat,
+
+        /// <summary>
+        /// While meat is low, animals are also butchered below the target counts, down to
+        /// <see cref="MinimumCounts"/>.
+        /// </summary>
+        AlsoSlaughterForMeat,
+    }
+
+    public enum TrainingPriority
+    {
+        Oldest,
+        Youngest,
+    }
+
+    /// <summary>
+    /// The <see cref="MinimumCounts"/> a new job starts with, and that a save without them loads
+    /// with.
+    /// </summary>
+    internal static readonly int[] DefaultMinimumCounts = [2, 1, 0, 0];
 
     public bool CullTrained;
     public bool CullPregnant;
@@ -183,6 +185,11 @@ internal sealed partial class ManagerJob_Livestock
     public bool SendToCullingArea;
     public bool SendToTrainingArea;
     public bool SendToTrainedArea;
+
+    /// <summary>Whether the job's animals roam, so its area restriction settings don't
+    /// apply to them.</summary>
+    public bool AnimalsCannotBeRestricted => TriggerPawnKind.pawnKind?.RaceProps.Roamer ?? false;
+
     public bool SetFollow;
     public Area? ShearArea;
     public Area? CullingArea;
@@ -208,24 +215,89 @@ internal sealed partial class ManagerJob_Livestock
     }
     public bool CullExcess => CullingStrategy != LivestockCullingStrategy.None;
 
-    public CullingAction CullingStrategyAction =>
-        _cullingStrategy switch
+    /// <summary>
+    /// How stored meat affects butchering; only used with the
+    /// <see cref="LivestockCullingStrategy.Butcher"/> strategy.
+    /// </summary>
+    public LivestockMeatMode MeatMode;
+
+    /// <summary>The meat that counts towards <see cref="MeatMode"/>, and its target.</summary>
+    public Trigger_Threshold MeatThreshold;
+
+    /// <summary>
+    /// The fewest animals per <see cref="AgeAndSex"/> that
+    /// <see cref="LivestockMeatMode.AlsoSlaughterForMeat"/> leaves.
+    /// </summary>
+    public int[] MinimumCounts = [.. DefaultMinimumCounts];
+
+    /// <summary>The meat mode culling uses, which is off unless butchering.</summary>
+    public LivestockMeatMode EffectiveMeatMode =>
+        CullingStrategy == LivestockCullingStrategy.Butcher ? MeatMode : LivestockMeatMode.Off;
+
+    /// <summary>
+    /// Estimated meat in corpses of this job's animals that the meat threshold counts.
+    /// </summary>
+    public MultiTickCachedValue<int> MeatInCorpsesCache { get; }
+
+    /// <summary>
+    /// Estimated meat in this job's animals marked for slaughter that the meat threshold counts.
+    /// </summary>
+    public MultiTickCachedValue<int> MeatInSlaughterDesignationsCache { get; }
+
+    // Rebuilt on read whenever _cullingStrategy no longer matches the strategy it was built for,
+    // since the field is also assigned directly (defaults, loading).
+    private LivestockCullingStrategy _cullingStrategyActionStrategy;
+
+    public CullingAction CullingStrategyAction
+    {
+        get
         {
-            LivestockCullingStrategy.None => new NoneCullingAction(this),
-            LivestockCullingStrategy.Butcher => new DesignationCullingAction(
-                this,
-                DesignationDefOf.Slaughter
-            ),
-            LivestockCullingStrategy.Release => new DesignationCullingAction(
-                this,
-                DesignationDefOf.ReleaseAnimalToWild
-            ),
-            LivestockCullingStrategy.Sterilize => new SterilizeCullingAction(this),
-            _ => throw new NotImplementedException($"{_cullingStrategy} not handled"),
-        };
+            if (field == null || _cullingStrategyActionStrategy != _cullingStrategy)
+            {
+                field = _cullingStrategy switch
+                {
+                    LivestockCullingStrategy.None => new NoneCullingAction(this),
+                    LivestockCullingStrategy.Butcher => new DesignationCullingAction(
+                        this,
+                        DesignationDefOf.Slaughter
+                    ),
+                    LivestockCullingStrategy.Release => new DesignationCullingAction(
+                        this,
+                        DesignationDefOf.ReleaseAnimalToWild
+                    ),
+                    LivestockCullingStrategy.Sterilize => new SterilizeCullingAction(this),
+                    LivestockCullingStrategy.Trade => new TradeCullingAction(this),
+                    _ => throw new NotImplementedException($"{_cullingStrategy} not handled"),
+                };
+                _cullingStrategyActionStrategy = _cullingStrategy;
+            }
+            return field;
+        }
+    }
+
+    /// <summary>
+    /// Why animals this job marks for trade aren't being sold, or <see langword="null"/> if
+    /// nothing stops them from being sold or this job doesn't mark any.
+    /// </summary>
+    public TradeCullingBlocker? CurrentTradeCullingBlocker =>
+        CullingStrategy != LivestockCullingStrategy.Trade ? null
+        : ManagerJob_Trading.For(Manager) is { } tradingJob
+            ? tradingJob.IsSuspended ? TradeCullingBlocker.TradingJobSuspended
+                : null
+        : TradingManagerIsDisabled ? TradeCullingBlocker.TradingManagerDisabled
+        : null;
+
+    private static bool TradingManagerIsDisabled =>
+        ColonyManagerReduxMod.Settings.DisabledManagers.Contains(ManagerDefOf.CM_TradingManager);
 
     private readonly CachedValue<string> _cachedLabel;
     private List<Designation> _designations;
+
+    /// <summary>
+    /// The sterilization surgeries this job queued. A sterilization surgery that isn't in this
+    /// list is never cancelled by the job.
+    /// </summary>
+    private List<Bill_Medical> _sterilizeBills = [];
 
     public Trigger_PawnKind TriggerPawnKind => (Trigger_PawnKind)Trigger!;
 
@@ -239,6 +311,11 @@ internal sealed partial class ManagerJob_Livestock
 
         // set up the trigger, set all target counts to 5
         Trigger = new Trigger_PawnKind(this);
+
+        MeatThreshold = CreateMeatThreshold();
+        ConfigureMeatThreshold();
+        MeatInCorpsesCache = new(0, GetMeatInCorpsesCoroutine);
+        MeatInSlaughterDesignationsCache = new(0, GetMeatInSlaughterDesignationsCoroutine);
 
         // set all training to false
         Training = new TrainingTracker();
@@ -297,7 +374,7 @@ internal sealed partial class ManagerJob_Livestock
 
     public override void PostMake()
     {
-        var livestockSettings = ManagerSettings;
+        var livestockSettings = ManagerDefaultSettings;
         if (livestockSettings == null)
         {
             return;
@@ -310,37 +387,70 @@ internal sealed partial class ManagerJob_Livestock
         }
 
         var pawnKindSettings = livestockSettings.GetSettingsFor(pawnKind);
-        for (var i = 0; i < pawnKindSettings.DefaultCountTargets.Length; i++)
+        DefaultSeeds.Apply(this, pawnKindSettings);
+        if (pawnKindSettings.DefaultOverrideMeatTarget)
         {
-            TriggerPawnKind.CountTargets[i] = pawnKindSettings.DefaultCountTargets[i];
+            MeatThreshold.TargetCount = pawnKindSettings.DefaultMeatTargetCount;
         }
-        TryTameMore = pawnKindSettings.DefaultTryTameMore;
-        TamePastTargets = pawnKindSettings.DefaultTamePastTargets;
-        CullTrained = pawnKindSettings.DefaultCullTrained;
-        CullPregnant = pawnKindSettings.DefaultCullPregnant;
-        CullBonded = pawnKindSettings.DefaultCullBonded;
-        AvoidCullingNamed = pawnKindSettings.DefaultAvoidCullingNamed;
-        _cullingStrategy = pawnKindSettings.DefaultCullingStrategy;
-
-        foreach (var def in TrainingTracker.TrainableDefs)
-        {
-            var report = CanBeTrained(pawnKind, def, out var visible);
-            if (report.Accepted && visible && pawnKindSettings.EnabledTrainingTargets.Contains(def))
-            {
-                Training[def] = true;
-            }
-        }
-        Training.UnassignTraining = pawnKindSettings.DefaultUnassignTraining;
-        Training.TrainYoung = pawnKindSettings.DefaultTrainYoung;
-
-        Masters = pawnKindSettings.DefaultMasterMode;
-        RespectBonds = pawnKindSettings.DefaultRespectBonds;
-        SetFollow = pawnKindSettings.DefaultSetFollow;
-        FollowDrafted = pawnKindSettings.DefaultFollowDrafted;
-        FollowFieldwork = pawnKindSettings.DefaultFollowFieldwork;
-        FollowTraining = pawnKindSettings.DefaultFollowTraining;
-        Trainers = pawnKindSettings.DefaultTrainerMode;
     }
+
+    internal static readonly DefaultSeeds<PawnKindSettings, ManagerJob_Livestock> DefaultSeeds =
+        new DefaultSeeds<PawnKindSettings, ManagerJob_Livestock>()
+            .Seed(
+                s => s.DefaultCountTargets,
+                (j, v) => Array.Copy(v, j.TriggerPawnKind.CountTargets, v.Length)
+            )
+            .Seed(s => s.DefaultTryTameMore, (j, v) => j.TryTameMore = v)
+            .Seed(s => s.DefaultTamePastTargets, (j, v) => j.TamePastTargets = v)
+            .Seed(s => s.DefaultCullTrained, (j, v) => j.CullTrained = v)
+            .Seed(s => s.DefaultCullPregnant, (j, v) => j.CullPregnant = v)
+            .Seed(s => s.DefaultCullBonded, (j, v) => j.CullBonded = v)
+            .Seed(s => s.DefaultAvoidCullingMilkable, (j, v) => j.AvoidCullingMilkable = v)
+            .Seed(
+                s => s.DefaultAvoidCullingMilkableThreshold,
+                (j, v) => j.AvoidCullingMilkableThreshold = v
+            )
+            .Seed(s => s.DefaultAvoidCullingShearable, (j, v) => j.AvoidCullingShearable = v)
+            .Seed(
+                s => s.DefaultAvoidCullingShearableThreshold,
+                (j, v) => j.AvoidCullingShearableThreshold = v
+            )
+            .Seed(s => s.DefaultAvoidCullingNamed, (j, v) => j.AvoidCullingNamed = v)
+            .Seed(s => s.DefaultCullingStrategy, (j, v) => j._cullingStrategy = v)
+            .Seed(s => s.DefaultMeatMode, (j, v) => j.MeatMode = v)
+            .Custom(s => s.DefaultOverrideMeatTarget)
+            .Custom(s => s.DefaultMeatTargetCount)
+            .Seed(
+                s => s.DefaultMinimumCounts,
+                (j, v) => Array.Copy(v, j.MinimumCounts, j.MinimumCounts.Length)
+            )
+            .Seed(
+                s => s.EnabledTrainingTargets,
+                (j, v) =>
+                {
+                    foreach (var def in TrainingTracker.TrainableDefs)
+                    {
+                        var report = CanBeTrained(
+                            j.TriggerPawnKind.pawnKind!,
+                            def,
+                            out var visible
+                        );
+                        if (report.Accepted && visible && v.Contains(def))
+                        {
+                            j.Training[def] = true;
+                        }
+                    }
+                }
+            )
+            .Seed(s => s.DefaultUnassignTraining, (j, v) => j.Training.UnassignTraining = v)
+            .Seed(s => s.DefaultTrainYoung, (j, v) => j.Training.TrainYoung = v)
+            .Seed(s => s.DefaultMasterMode, (j, v) => j.Masters = v)
+            .Seed(s => s.DefaultRespectBonds, (j, v) => j.RespectBonds = v)
+            .Seed(s => s.DefaultSetFollow, (j, v) => j.SetFollow = v)
+            .Seed(s => s.DefaultFollowDrafted, (j, v) => j.FollowDrafted = v)
+            .Seed(s => s.DefaultFollowFieldwork, (j, v) => j.FollowFieldwork = v)
+            .Seed(s => s.DefaultFollowTraining, (j, v) => j.FollowTraining = v)
+            .Seed(s => s.DefaultTrainerMode, (j, v) => j.Trainers = v);
 
     public override void PostImport()
     {
@@ -415,16 +525,7 @@ internal sealed partial class ManagerJob_Livestock
         (TriggerPawnKind.pawnKind?.GetLabelPlural().CapitalizeFirst())
         ?? TriggerPawnKind.ExpectedPawnKindName;
 
-    public override IEnumerable<string> Targets =>
-        Utilities_Livestock.AgeSexArray.Select(ageSex =>
-            $"ColonyManagerRedux.Thresholds.{ageSex}Count"
-                .Translate(
-                    TriggerPawnKind.pawnKind?.GetTame(Manager, ageSex, includeGuests: false).Count()
-                        ?? 0,
-                    TriggerPawnKind.CountTargets[(int)ageSex]
-                )
-                .Resolve()
-        );
+    public override IEnumerable<string> Targets => [];
 
     public override WorkTypeDef WorkTypeDef => WorkTypeDefOf.Handling;
 
@@ -452,11 +553,21 @@ internal sealed partial class ManagerJob_Livestock
 #endif
             pawnKind, td, out visible);
 
+    // Because .NET's lexer/parser is stupid, we can't fix this issue except by duplicating the whole
+    // god damned doc comment.
+#if v1_5
+    /// <summary>
+    /// Same as <see cref="CanBeTrained(PawnKindDef, TrainableDef, out bool)"/>, but with
+    /// <c>ModsConfig.OdysseyActive</c> passed in explicitly so this logic is
+    /// unit-testable without depending on which DLCs happen to be active.
+    /// </summary>
+#else
     /// <summary>
     /// Same as <see cref="CanBeTrained(PawnKindDef, TrainableDef, out bool)"/>, but with
     /// <see cref="ModsConfig.OdysseyActive"/> passed in explicitly so this logic is
     /// unit-testable without depending on which DLCs happen to be active.
     /// </summary>
+#endif
     internal static AcceptanceReport CanBeTrained(
         bool odysseyActive,
         PawnKindDef pawnKind,
@@ -528,7 +639,7 @@ internal sealed partial class ManagerJob_Livestock
         {
             visible = true;
             return new AcceptanceReport(
-                "ColonyManagerRedux.Livestock.CannotTrainTooSmall".Translate(
+                LanguageData.Livestock.CannotTrainTooSmall(
                     pawnKind.GetLabelPlural().CapitalizeFirst()
                 )
             );
@@ -555,6 +666,12 @@ internal sealed partial class ManagerJob_Livestock
     {
         CleanDeadDesignations(_designations, null, jobLog);
         CleanUpDesignations(_designations, jobLog);
+
+        foreach (var bill in _sterilizeBills.Where(IsStillQueued))
+        {
+            bill.billStack.Delete(bill);
+        }
+        _sterilizeBills.Clear();
     }
 
     public void DesignationsOfOn(DesignationDef def, AgeAndSex ageSex, List<Designation> workList)
@@ -572,11 +689,8 @@ internal sealed partial class ManagerJob_Livestock
 
     /// <summary>
     /// Decides which animals need their master and/or follow settings changed, without
-    /// touching the game. The original single-phase code ran this as a single unthrottled pass
-    /// over every tame animal (no coroutine, no per-item yields); since it now runs as part of
-    /// a coroutine and iterates the same potentially-large "all tame animals of this kind" set
-    /// as <see cref="PlanAreaRestrictions"/>, it's given the same per-item throttling here
-    /// rather than repeating the missing-throttle mistake called out for the Mining migration.
+    /// touching the game. It iterates the same potentially-large "all tame animals of this
+    /// kind" set as <see cref="PlanAreaRestrictions"/>, so it's throttled per item the same way.
     /// </summary>
     [CoroutineSettingsMethod]
     private Coroutine PlanFollowSettings(LivestockWorkData data)
@@ -597,29 +711,28 @@ internal sealed partial class ManagerJob_Livestock
         var animalCounter = -1;
         foreach (var animal in TriggerPawnKind.pawnKind.GetTame(Manager))
         {
-            if (animal.training.HasLearned(TrainableDefOf.Obedience))
+            var decision = DecideFollow(
+                animal.training.HasLearned(TrainableDefOf.Obedience),
+                FollowTraining,
+                () => animal.training.NextTrainableToTrain() != null,
+                Trainers,
+                Masters,
+                SetFollow,
+                FollowDrafted,
+                FollowFieldwork
+            );
+            if (decision.Master == MasterSource.Trainer)
             {
-                if (FollowTraining && animal.training.NextTrainableToTrain() != null)
-                {
-                    if (Trainers != MasterMode.Manual)
-                    {
-                        PlanMaster(animal, Trainers, Trainer, data);
-                        PlanFollowing(animal, false, true, data);
-                    }
-                }
-                // default
-                else
-                {
-                    if (Masters != MasterMode.Manual)
-                    {
-                        PlanMaster(animal, Masters, Master, data);
-                    }
+                PlanMaster(animal, Trainers, Trainer, data);
+            }
+            else if (decision.Master == MasterSource.Default)
+            {
+                PlanMaster(animal, Masters, Master, data);
+            }
 
-                    if (SetFollow)
-                    {
-                        PlanFollowing(animal, FollowDrafted, FollowFieldwork, data);
-                    }
-                }
+            if (decision.SetFollow)
+            {
+                PlanFollowing(animal, decision.Drafted, decision.Fieldwork, data);
             }
 
             if (++animalCounter > 0 && animalCounter % operationsPerTick == 0)
@@ -665,13 +778,83 @@ internal sealed partial class ManagerJob_Livestock
         }
 
         if (
-            animal.playerSettings.followDrafted != drafted
-            || animal.playerSettings.followFieldwork != fieldwork
+            FollowSettingsDiffer(
+                animal.playerSettings.followDrafted,
+                animal.playerSettings.followFieldwork,
+                drafted,
+                fieldwork
+            )
         )
         {
             data.FollowSettingsToSet.Add((animal, drafted, fieldwork));
         }
     }
+
+    internal enum MasterSource
+    {
+        None,
+        Trainer,
+        Default,
+    }
+
+    internal readonly record struct FollowDecision(
+        MasterSource Master,
+        bool SetFollow,
+        bool Drafted,
+        bool Fieldwork
+    );
+
+    /// <summary>
+    /// Decides which master and follow settings to plan for an animal. Animals that have not
+    /// learned obedience are left alone; an animal with training left (when following trainers)
+    /// uses the trainer settings, everything else the default settings. A <see
+    /// cref="MasterMode.Manual"/> mode plans no master, and for trainers also no follow.
+    /// </summary>
+    internal static FollowDecision DecideFollow(
+        bool learnedObedience,
+        bool followTraining,
+        Func<bool> hasTrainableLeft,
+        MasterMode trainers,
+        MasterMode masters,
+        bool setFollow,
+        bool followDrafted,
+        bool followFieldwork
+    )
+    {
+        var training = learnedObedience && followTraining && hasTrainableLeft();
+        return !learnedObedience || (training && trainers == MasterMode.Manual) ? default
+            : training ? new(MasterSource.Trainer, true, false, true)
+            : new(
+                masters == MasterMode.Manual ? MasterSource.None : MasterSource.Default,
+                setFollow,
+                followDrafted,
+                followFieldwork
+            );
+    }
+
+    internal static bool FollowSettingsDiffer(
+        bool currentDrafted,
+        bool currentFieldwork,
+        bool drafted,
+        bool fieldwork
+    ) => currentDrafted != drafted || currentFieldwork != fieldwork;
+
+    /// <summary>
+    /// Whether a tame animal planned for during gather is still a living animal of the colony on
+    /// this map. It can have died, left or been sold by the time the execute phase runs, which can
+    /// be up to a day later.
+    /// </summary>
+    private bool IsStillOurs(Pawn? animal) =>
+        animal is { Spawned: true, Dead: false }
+        && animal.Map == Manager.map
+        && animal.Faction == Faction.OfPlayer;
+
+    private static bool IsNullOrAlive(Pawn? master) =>
+        master is null or { Dead: false, Destroyed: false };
+
+    /// <summary>Whether <paramref name="area"/> is unrestricted, or hasn't been deleted.</summary>
+    private static bool IsStillInGame(Area? area) =>
+        area == null || area.areaManager.AllAreas.Contains(area);
 
     [CoroutineSettingsMethod]
     private Coroutine ExecuteFollowSettings(
@@ -689,17 +872,21 @@ internal sealed partial class ManagerJob_Livestock
             );
 
         var i = 0;
-        foreach (var (animal, master) in data.MastersToSet)
+        foreach (var (animal, master) in Utilities_Planning.TakeEach(data.MastersToSet))
         {
-            // The execute phase is gated behind ~95% of the job's work timer, so the animal
-            // planned for a master change during gather may have died or been sold by now, or
-            // its master may already have changed again since.
-            if (!animal.DestroyedOrNull() && animal.playerSettings.Master != master)
+            // Either may have changed since gather. The game refuses a master for an animal that has
+            // forgotten obedience.
+            if (
+                IsStillOurs(animal)
+                && animal.playerSettings.Master != master
+                && IsNullOrAlive(master)
+                && (master == null || animal.training.HasLearned(TrainableDefOf.Obedience))
+            )
             {
                 animal.playerSettings.Master = master;
                 jobLog.AddDetail(
-                    "ColonyManagerRedux.Livestock.Logs.AssigningMasterOf".Translate(
-                        master?.Label ?? "ColonyManagerRedux.Livestock.Logs.Nobody".Translate(),
+                    LanguageData.Livestock.Logs.AssigningMasterOf(
+                        master?.Label ?? LanguageData.Livestock.Logs.Nobody,
                         animal.Label
                     ),
                     animal,
@@ -715,18 +902,22 @@ internal sealed partial class ManagerJob_Livestock
             }
         }
 
-        foreach (var (animal, drafted, fieldwork) in data.FollowSettingsToSet)
+        foreach (
+            var (animal, drafted, fieldwork) in Utilities_Planning.TakeEach(
+                data.FollowSettingsToSet
+            )
+        )
         {
-            if (!animal.DestroyedOrNull() && animal.playerSettings != null)
+            if (IsStillOurs(animal) && animal.playerSettings != null)
             {
                 if (animal.playerSettings.followDrafted != drafted)
                 {
                     animal.playerSettings.followDrafted = drafted;
                     jobLog.AddDetail(
-                        "ColonyManagerRedux.Livestock.Logs.SetFollow".Translate(
+                        LanguageData.Livestock.Logs.SetFollow(
                             animal.Label,
-                            drafted ? "" : "ColonyManagerRedux.Livestock.Logs.Not".Translate(),
-                            "ColonyManagerRedux.Livestock.Logs.Drafted".Translate()
+                            drafted ? "" : LanguageData.Livestock.Logs.Not,
+                            LanguageData.Livestock.Logs.Drafted
                         ),
                         animal
                     );
@@ -737,10 +928,10 @@ internal sealed partial class ManagerJob_Livestock
                 {
                     animal.playerSettings.followFieldwork = fieldwork;
                     jobLog.AddDetail(
-                        "ColonyManagerRedux.Livestock.Logs.SetFollow".Translate(
+                        LanguageData.Livestock.Logs.SetFollow(
                             animal.Label,
-                            fieldwork ? "" : "ColonyManagerRedux.Livestock.Logs.Not".Translate(),
-                            "ColonyManagerRedux.Livestock.Logs.FieldWork".Translate()
+                            fieldwork ? "" : LanguageData.Livestock.Logs.Not,
+                            LanguageData.Livestock.Logs.FieldWork
                         ),
                         animal
                     );
@@ -756,7 +947,7 @@ internal sealed partial class ManagerJob_Livestock
         }
     }
 
-    private static readonly string?[] _tmpRestrictAreaLabel =
+    private readonly string?[] _tmpRestrictAreaLabel =
     [
         .. Utilities_Livestock.AgeSexArray.Select(k => (string?)null),
     ];
@@ -766,6 +957,8 @@ internal sealed partial class ManagerJob_Livestock
     private string? _tmpShearAreaLabel;
     private string? _tmpTrainingAreaLabel;
     private string? _tmpTrainedAreaLabel;
+
+    public override IEnumerable<object?> SettingsLeftOutOfExport => [Master, Trainer];
 
     public override void ExposeData()
     {
@@ -793,6 +986,22 @@ internal sealed partial class ManagerJob_Livestock
             0.7f
         );
         Scribe_Values.Look(ref AvoidCullingNamed, "avoidCullingNamed");
+        Scribe_Values.Look(ref MeatMode, "meatMode", LivestockMeatMode.Off);
+        Scribe_Deep.Look(ref MeatThreshold, "meatThreshold", this);
+        foreach (var ageAndSex in Utilities_Livestock.AgeSexArray)
+        {
+            Scribe_Values.Look(
+                ref MinimumCounts[(int)ageAndSex],
+                $"{ageAndSex.ToString().UncapitalizeFirst()}MinimumCount",
+                DefaultMinimumCounts[(int)ageAndSex]
+            );
+        }
+        if (Scribe.mode == LoadSaveMode.PostLoadInit)
+        {
+            // A save from before the meat target has no meatThreshold, which leaves it null.
+            MeatThreshold ??= CreateMeatThreshold();
+            ConfigureMeatThreshold();
+        }
 
         Scribe_Values.Look(ref RestrictToArea, "restrictToArea");
         Scribe_Values.Look(ref SendToCullingArea, "sendToSlaughterArea");
@@ -811,12 +1020,17 @@ internal sealed partial class ManagerJob_Livestock
         Scribe_Values.Look(ref Trainers, "trainers");
         Scribe_Values.Look(ref RespectBonds, "respectBonds", true);
 
+        Scribe_Deep.Look(ref Training, "training");
+        if (Scribe.mode == LoadSaveMode.PostLoadInit)
+        {
+            // Exports made by 0.28.0 and earlier have no training, which leaves it null.
+            Training ??= new TrainingTracker();
+        }
+
         if (Manager.ScribeSameGameData)
         {
             Scribe_References.Look(ref Master, "master");
             Scribe_References.Look(ref Trainer, "trainer");
-
-            Scribe_Deep.Look(ref Training, "training");
         }
         if (Manager.ScribeSameMapData)
         {
@@ -836,6 +1050,28 @@ internal sealed partial class ManagerJob_Livestock
             Scribe_References.Look(ref TrainedArea, "trainedArea");
 
             Utilities.Scribe_Designations(ref _designations, Manager);
+
+            if (Scribe.mode == LoadSaveMode.Saving)
+            {
+                // A finished or cancelled bill isn't saved with any animal, so a reference to it
+                // couldn't be resolved on load.
+                var queuedSterilizeBills = _sterilizeBills.Where(IsStillQueued).ToList();
+                Scribe_Collections.Look(
+                    ref queuedSterilizeBills,
+                    "sterilizeBills",
+                    LookMode.Reference
+                );
+            }
+            else
+            {
+                Scribe_Collections.Look(ref _sterilizeBills, "sterilizeBills", LookMode.Reference);
+            }
+            if (Scribe.mode == LoadSaveMode.PostLoadInit)
+            {
+                // Null when the save has no sterilizeBills.
+                _sterilizeBills ??= [];
+                _ = _sterilizeBills.RemoveAll(b => b == null);
+            }
 
             // our current designations
             if (Scribe.mode == LoadSaveMode.PostLoadInit)
@@ -868,24 +1104,31 @@ internal sealed partial class ManagerJob_Livestock
                     );
                 }
 
-                // populate with all designations.
+                // populate with all designations that weren't saved with the job.
                 if (CullingStrategyAction is DesignationCullingAction designationCullingAction)
                 {
-                    _designations.AddRange(
-                        Manager
+                    _designations.AddRange([
+                        .. Manager
                             .map.designationManager.SpawnedDesignationsOfDef(
                                 designationCullingAction.DesignationDef
                             )
+                            .Except(_designations)
                             .Where(des =>
                                 ((Pawn)des.target.Thing).kindDef == TriggerPawnKind.pawnKind
-                            )
-                    );
+                            ),
+                    ]);
                 }
-                _designations.AddRange(
-                    Manager
-                        .map.designationManager.SpawnedDesignationsOfDef(DesignationDefOf.Tame)
-                        .Where(des => ((Pawn)des.target.Thing).kindDef == TriggerPawnKind.pawnKind)
-                );
+                if (TryTameMore)
+                {
+                    _designations.AddRange([
+                        .. Manager
+                            .map.designationManager.SpawnedDesignationsOfDef(DesignationDefOf.Tame)
+                            .Except(_designations)
+                            .Where(des =>
+                                ((Pawn)des.target.Thing).kindDef == TriggerPawnKind.pawnKind
+                            ),
+                    ]);
+                }
 
                 // We no longer mark livestock jobs as complete, so set them all back to active
                 JobState = ManagerJobState.Active;
@@ -1063,41 +1306,49 @@ internal sealed partial class ManagerJob_Livestock
         // already exist in the game unbeknownst to us; this doesn't change anything in the
         // game itself, so it's safe to do while gathering.
         CleanDeadDesignations(_designations, null, jobLog);
+        _ = _sterilizeBills.RemoveAll(b => !IsStillQueued(b));
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
-        yield return AddRelevantGameDesignations(jobLog).ResumeWhenOtherCoroutineIsCompleted();
+        yield return AddRelevantGameDesignations(jobLog).ResumeWhenOtherCoroutineSucceeds();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
         var workData = new LivestockWorkData();
+
+        workData.OutdatedCullingMarks.AddRange(_designations.Where(IsOutdatedCullingMark));
+        if (CullingStrategy != LivestockCullingStrategy.Sterilize)
+        {
+            workData.OutdatedSterilizeBills.AddRange(_sterilizeBills);
+        }
+        workData.OutdatedTamingMarks.AddRange(_designations.Where(IsOutdatedTamingMark));
 
         // handle culling
         if (CullExcess)
         {
             yield return PlanCullingJobs(jobLog, CullingStrategyAction, workData)
-                .ResumeWhenOtherCoroutineIsCompleted();
+                .ResumeWhenOtherCoroutineSucceeds();
             yield return new ResumeAfterTicks(ticksBetweenOperations);
         }
 
         // handle training
-        yield return PlanTrainingJobs(workData).ResumeWhenOtherCoroutineIsCompleted();
+        yield return PlanTrainingJobs(workData).ResumeWhenOtherCoroutineSucceeds();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
         // area restrictions
         // skip for roamers
         if (!(TriggerPawnKind.pawnKind?.RaceProps.Roamer ?? true))
         {
-            yield return PlanAreaRestrictions(workData).ResumeWhenOtherCoroutineIsCompleted();
+            yield return PlanAreaRestrictions(workData).ResumeWhenOtherCoroutineSucceeds();
             yield return new ResumeAfterTicks(ticksBetweenOperations);
         }
 
         // follow settings
-        yield return PlanFollowSettings(workData).ResumeWhenOtherCoroutineIsCompleted();
+        yield return PlanFollowSettings(workData).ResumeWhenOtherCoroutineSucceeds();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
         // handle taming
         if (TryTameMore)
         {
-            yield return PlanTamingJobs(jobLog, workData).ResumeWhenOtherCoroutineIsCompleted();
+            yield return PlanTamingJobs(jobLog, workData).ResumeWhenOtherCoroutineSucceeds();
             yield return new ResumeAfterTicks(ticksBetweenOperations);
         }
 
@@ -1116,29 +1367,41 @@ internal sealed partial class ManagerJob_Livestock
                 (Func<ManagerLog, LivestockWorkData, Boxed<bool>, Coroutine>)ExecuteJobDataCoroutine
             );
 
+        if (CullingStrategy == LivestockCullingStrategy.Trade && !TradingManagerIsDisabled)
+        {
+            _ = ManagerJob_Trading.GetOrCreateFor(Manager);
+        }
+
+        yield return ExecuteRemoveOutdatedCullingMarks(jobLog, data, workDone)
+            .ResumeWhenOtherCoroutineSucceeds();
+        yield return new ResumeAfterTicks(ticksBetweenOperations);
+
+        yield return ExecuteRemoveOutdatedTamingMarks(jobLog, data, workDone)
+            .ResumeWhenOtherCoroutineSucceeds();
+        yield return new ResumeAfterTicks(ticksBetweenOperations);
+
         if (CullExcess)
         {
             yield return ExecuteCullingJobs(jobLog, CullingStrategyAction, data, workDone)
-                .ResumeWhenOtherCoroutineIsCompleted();
+                .ResumeWhenOtherCoroutineSucceeds();
             yield return new ResumeAfterTicks(ticksBetweenOperations);
         }
 
-        yield return ExecuteTrainingJobs(jobLog, data, workDone)
-            .ResumeWhenOtherCoroutineIsCompleted();
+        yield return ExecuteTrainingJobs(jobLog, data, workDone).ResumeWhenOtherCoroutineSucceeds();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
         yield return ExecuteAreaRestrictions(jobLog, data, workDone)
-            .ResumeWhenOtherCoroutineIsCompleted();
+            .ResumeWhenOtherCoroutineSucceeds();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
         yield return ExecuteFollowSettings(jobLog, data, workDone)
-            .ResumeWhenOtherCoroutineIsCompleted();
+            .ResumeWhenOtherCoroutineSucceeds();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
         if (TryTameMore)
         {
             yield return ExecuteTamingJobs(jobLog, data, workDone)
-                .ResumeWhenOtherCoroutineIsCompleted();
+                .ResumeWhenOtherCoroutineSucceeds();
         }
     }
 
@@ -1170,24 +1433,24 @@ internal sealed partial class ManagerJob_Livestock
             }
         }
         yield return new ResumeAfterTicks(ticksBetweenOperations);
-        foreach (
-            var des in Manager
-                .map.designationManager.SpawnedDesignationsOfDef(DesignationDefOf.Tame)
-                .Except(_designations)
-                .Where(des => des.target.Pawn.kindDef == TriggerPawnKind.pawnKind)
-        )
+        if (TryTameMore)
         {
-            addedCount++;
-            AddDesignation(des, false);
-            newTargets.Add(des.target);
+            foreach (
+                var des in Manager
+                    .map.designationManager.SpawnedDesignationsOfDef(DesignationDefOf.Tame)
+                    .Except(_designations)
+                    .Where(des => des.target.Pawn.kindDef == TriggerPawnKind.pawnKind)
+            )
+            {
+                addedCount++;
+                AddDesignation(des, false);
+                newTargets.Add(des.target);
+            }
         }
         if (addedCount > 0)
         {
             jobLog.AddDetail(
-                "ColonyManagerRedux.Logs.AddRelevantGameDesignations".Translate(
-                    addedCount,
-                    Def.label
-                ),
+                LanguageData.Logs.AddRelevantGameDesignations(addedCount, Def.label),
                 newTargets
             );
         }
@@ -1195,9 +1458,7 @@ internal sealed partial class ManagerJob_Livestock
 
     /// <summary>
     /// Decides which animal/trainable-def combinations need their "wanted" flag changed,
-    /// without touching the game. Also used directly by <see cref="Trigger_PawnKind"/> for a
-    /// dry run (checking whether any training assignment is pending) since it never mutates
-    /// anything itself.
+    /// without touching the game.
     /// </summary>
     [CoroutineSettingsMethod(HasOperationsPerTickSetting = false)]
     internal Coroutine PlanTrainingJobs(LivestockWorkData data)
@@ -1209,6 +1470,8 @@ internal sealed partial class ManagerJob_Livestock
 
         var ticksBetweenOperations =
             ColonyManagerReduxMod.Settings.GetTicksBetweenOperationsForCoroutine(PlanTrainingJobs);
+
+        var allowedAnimals = GetAnimalsAllowedToTrain();
 
         foreach (var ageSex in Utilities_Livestock.AgeSexArray)
         {
@@ -1224,12 +1487,14 @@ internal sealed partial class ManagerJob_Livestock
                 {
                     var trainingDef = Training[def];
 
-                    if ( // only train if allowed.
-                        animal.training.CanAssignToTrain(def, out _).Accepted
-                        &&
-                        // only assign training, unless unassign is ticked.
-                        animal.training.GetWanted(def) != trainingDef
-                        && (trainingDef || Training.UnassignTraining)
+                    if (
+                        ShouldSetTraining(
+                            animal.training.CanAssignToTrain(def, out _).Accepted,
+                            animal.training.GetWanted(def),
+                            trainingDef,
+                            Training.UnassignTraining,
+                            allowedAnimals?.Contains(animal)
+                        )
                     )
                     {
                         data.TrainingsToSet.Add((animal, def, trainingDef));
@@ -1238,6 +1503,131 @@ internal sealed partial class ManagerJob_Livestock
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
             }
         }
+    }
+
+    /// <summary>
+    /// Decides whether an animal's "wanted" flag for a trainable should be changed to
+    /// <paramref name="target"/>. <paramref name="withinLimit"/> is <see langword="null"/> when
+    /// there is no training limit.
+    /// </summary>
+    internal static bool ShouldSetTraining(
+        bool canAssign,
+        bool currentlyWanted,
+        bool target,
+        bool unassignTraining,
+        bool? withinLimit
+    ) =>
+        // only train if allowed.
+        canAssign
+        // only assign training, unless unassign is ticked.
+        && currentlyWanted != target
+        && (target || unassignTraining)
+        // only assign training to animals within the training limit.
+        && (!target || withinLimit != false);
+
+    /// <summary>
+    /// The animals that may be assigned new training when the training limit is enabled, or
+    /// <see langword="null"/> when there is no limit.
+    /// </summary>
+    private HashSet<Pawn>? GetAnimalsAllowedToTrain()
+    {
+        if (!Training.LimitAnimals || !Training.AnyEnabled)
+        {
+            return null;
+        }
+
+        var enabledDefs = TrainingTracker.TrainableDefs.Where(d => Training[d]).ToList();
+        var tame = Utilities_Livestock
+            .AgeSexArray.SelectMany(ageSex => TriggerPawnKind.pawnKind!.GetTame(Manager, ageSex))
+            .ToList();
+
+        return
+        [
+            .. SelectAnimalsForTrainingLimit(
+                Training.AnimalLimit,
+                tame,
+                p => enabledDefs.Any(d => p.training.HasLearned(d) || p.training.GetWanted(d)),
+                p =>
+                    (
+                        Training.TrainYoung
+                        || !p.ageTracker.CurLifeStage.developmentalStage.Juvenile()
+                    ) && enabledDefs.Any(d => p.training.CanAssignToTrain(d, out _).Accepted),
+                p =>
+                    Training.IgnoreNearingEndOfLife
+                    && p.ageTracker.AgeBiologicalYearsFloat
+                        >= p.RaceProps.lifeExpectancy * Training.EndOfLifeThreshold,
+                p => p.Name?.Numerical == false,
+                p => p.BondedWithColonist(),
+                p => p.ageTracker.AgeBiologicalTicks,
+                Training.Priority,
+                Training.PrioritizeNamed,
+                Training.PrioritizeBonded
+            ),
+        ];
+    }
+
+    /// <summary>
+    /// Picks the animals that count toward the training limit: every animal that already has
+    /// (or is working towards) a training target, plus enough of the eligible remaining animals,
+    /// in priority order, to fill up to <paramref name="limit"/> animals in total. Animals
+    /// already trained are never dropped, even if they exceed the limit. Animals for which
+    /// <paramref name="isIgnored"/> holds neither count toward the limit nor get picked.
+    /// </summary>
+    internal static List<T> SelectAnimalsForTrainingLimit<T>(
+        int limit,
+        IEnumerable<T> animals,
+        Func<T, bool> hasTargetTraining,
+        Func<T, bool> isEligible,
+        Func<T, bool> isIgnored,
+        Func<T, bool> isNamed,
+        Func<T, bool> isBonded,
+        Func<T, long> ageBiologicalTicks,
+        TrainingPriority priority,
+        bool prioritizeNamed,
+        bool prioritizeBonded
+    )
+    {
+        var selected = new List<T>();
+        var candidates = new List<T>();
+        foreach (var animal in animals)
+        {
+            if (isIgnored(animal))
+            {
+                continue;
+            }
+
+            if (hasTargetTraining(animal))
+            {
+                selected.Add(animal);
+            }
+            else if (isEligible(animal))
+            {
+                candidates.Add(animal);
+            }
+        }
+
+        var slots = limit - selected.Count;
+        if (slots <= 0)
+        {
+            return selected;
+        }
+
+        var ordered = candidates.OrderBy(a => 0);
+        if (prioritizeBonded)
+        {
+            ordered = ordered.ThenByDescending(isBonded);
+        }
+        if (prioritizeNamed)
+        {
+            ordered = ordered.ThenByDescending(isNamed);
+        }
+        ordered =
+            priority == TrainingPriority.Oldest
+                ? ordered.ThenByDescending(ageBiologicalTicks)
+                : ordered.ThenBy(ageBiologicalTicks);
+
+        selected.AddRange(ordered.Take(slots));
+        return selected;
     }
 
     [CoroutineSettingsMethod]
@@ -1256,18 +1646,16 @@ internal sealed partial class ManagerJob_Livestock
             );
 
         var i = 0;
-        foreach (var (animal, def, wanted) in data.TrainingsToSet)
+        foreach (var (animal, def, wanted) in Utilities_Planning.TakeEach(data.TrainingsToSet))
         {
-            // The execute phase is gated behind ~95% of the job's work timer, so the animal
-            // planned for a training change during gather may have died or been sold by now.
-            if (!animal.DestroyedOrNull() && animal.training.GetWanted(def) != wanted)
+            if (IsStillOurs(animal) && animal.training.GetWanted(def) != wanted)
             {
                 animal.training.SetWanted(def, wanted);
                 jobLog.AddDetail(
                     (
                         wanted
-                            ? "ColonyManagerRedux.Livestock.Logs.AddTraining"
-                            : "ColonyManagerRedux.Livestock.Logs.RemoveTraining"
+                            ? LanguageData.Keys.Livestock.Logs.AddTraining
+                            : LanguageData.Keys.Livestock.Logs.RemoveTraining
                     ).Translate(def.label, animal.Label),
                     animal
                 );
@@ -1308,61 +1696,29 @@ internal sealed partial class ManagerJob_Livestock
                 )
             )
             {
-                var currentArea = animal.playerSettings.AreaRestrictionInPawnCurrentMap;
-
-                // culling
-                if (SendToCullingArea && CullingStrategyAction.IsAlreadyCulling(animal))
+                var decision = DecideArea(
+                    SendToCullingArea,
+                    CullingStrategyAction.IsAlreadyCulling(animal),
+                    SendToMilkingArea,
+                    () => animal.GetComp<CompMilkable>()?.TicksTillHarvestable(),
+                    SendToShearingArea,
+                    () => animal.GetComp<CompShearable>()?.TicksTillHarvestable(),
+                    UpdateInterval.Ticks,
+                    SendToTrainingArea,
+                    SendToTrainedArea,
+                    animal.training.NextTrainableToTrain() != null,
+                    RestrictToArea,
+                    animal.playerSettings.AreaRestrictionInPawnCurrentMap,
+                    CullingArea,
+                    MilkArea,
+                    ShearArea,
+                    TrainingArea,
+                    TrainedArea,
+                    RestrictArea[i]
+                );
+                if (decision is var (area, reason))
                 {
-                    // Note: unlike the other branches below, this one is planned unconditionally
-                    // whenever it applies, even if currentArea already equals CullingArea - this
-                    // matches a pre-existing quirk of the original single-phase code, which
-                    // always re-applied and logged here (workDone was the only thing actually
-                    // gated on a real change). Preserved as-is rather than "fixed" during this
-                    // mechanical migration.
-                    data.AreasToSet.Add((animal, CullingArea, AreaAssignReason.Culling));
-                }
-                // milking
-                else if (
-                    SendToMilkingArea
-                    && animal.GetComp<CompMilkable>() != null
-                    && animal.GetComp<CompMilkable>().TicksTillHarvestable() < UpdateInterval.Ticks
-                    && currentArea != MilkArea
-                )
-                {
-                    data.AreasToSet.Add((animal, MilkArea, AreaAssignReason.Milking));
-                }
-                // shearing
-                else if (
-                    SendToShearingArea
-                    && animal.GetComp<CompShearable>() != null
-                    && animal.GetComp<CompShearable>().TicksTillHarvestable() < UpdateInterval.Ticks
-                    && currentArea != ShearArea
-                )
-                {
-                    data.AreasToSet.Add((animal, ShearArea, AreaAssignReason.Shearing));
-                }
-                // training
-                else if (
-                    SendToTrainingArea
-                    && animal.training.NextTrainableToTrain() != null
-                    && currentArea != TrainingArea
-                )
-                {
-                    data.AreasToSet.Add((animal, TrainingArea, AreaAssignReason.Training));
-                }
-                // trained
-                else if (
-                    SendToTrainedArea
-                    && animal.training.NextTrainableToTrain() == null
-                    && currentArea != TrainedArea
-                )
-                {
-                    data.AreasToSet.Add((animal, TrainedArea, AreaAssignReason.Trained));
-                }
-                // all
-                else if (RestrictToArea && currentArea != RestrictArea[i])
-                {
-                    data.AreasToSet.Add((animal, RestrictArea[i], AreaAssignReason.Restrict));
+                    data.AreasToSet.Add((animal, area, reason));
                 }
 
                 if (++animalCounter > 0 && animalCounter % operationsPerTick == 0)
@@ -1373,46 +1729,106 @@ internal sealed partial class ManagerJob_Livestock
         }
     }
 
+    /// <summary>
+    /// Decides which single area, if any, an animal should be assigned to. The reasons are
+    /// checked in priority order (culling, milking, shearing, training, trained, restrict) and
+    /// the first applicable one wins. Every reason but culling is skipped when the animal is
+    /// already in that reason's area, letting a lower-priority reason apply instead.
+    /// </summary>
+    internal static (TArea? Area, AreaAssignReason Reason)? DecideArea<TArea>(
+        bool sendToCulling,
+        bool alreadyCulling,
+        bool sendToMilking,
+        Func<int?> milkTicks,
+        bool sendToShearing,
+        Func<int?> shearTicks,
+        int updateIntervalTicks,
+        bool sendToTraining,
+        bool sendToTrained,
+        bool hasTrainableToTrain,
+        bool restrictToArea,
+        TArea? currentArea,
+        TArea? cullingArea,
+        TArea? milkArea,
+        TArea? shearArea,
+        TArea? trainingArea,
+        TArea? trainedArea,
+        TArea? restrictArea
+    )
+        where TArea : class
+    {
+        // Culling is planned unconditionally whenever it applies, even if currentArea already
+        // equals cullingArea; the other branches only apply on an actual change.
+        if (sendToCulling && alreadyCulling)
+        {
+            return (cullingArea, AreaAssignReason.Culling);
+        }
+
+        if (sendToMilking && milkTicks() < updateIntervalTicks && currentArea != milkArea)
+        {
+            return (milkArea, AreaAssignReason.Milking);
+        }
+
+        if (sendToShearing && shearTicks() < updateIntervalTicks && currentArea != shearArea)
+        {
+            return (shearArea, AreaAssignReason.Shearing);
+        }
+
+        if (sendToTraining && hasTrainableToTrain && currentArea != trainingArea)
+        {
+            return (trainingArea, AreaAssignReason.Training);
+        }
+
+        if (sendToTrained && !hasTrainableToTrain && currentArea != trainedArea)
+        {
+            return (trainedArea, AreaAssignReason.Trained);
+        }
+
+        return restrictToArea && currentArea != restrictArea
+            ? (restrictArea, AreaAssignReason.Restrict)
+            : null;
+    }
+
     private static string BuildAreaLogMessage(AreaAssignReason reason, Pawn animal, Area? area) =>
         reason switch
         {
-            AreaAssignReason.Culling => "ColonyManagerRedux.Livestock.Logs.AssigningToAreaFor"
-                .Translate(
+            AreaAssignReason.Culling => LanguageData
+                .Livestock.Logs.AssigningToAreaFor(
                     animal,
                     AreaUtility.AreaAllowedLabel_Area(area),
-                    "ColonyManagerRedux.Livestock.Culling".Translate()
+                    LanguageData.Livestock.Culling
                 )
                 .Resolve(),
-            AreaAssignReason.Milking => "ColonyManagerRedux.Livestock.Logs.AssigningToAreaFor"
-                .Translate(
+            AreaAssignReason.Milking => LanguageData
+                .Livestock.Logs.AssigningToAreaFor(
                     animal,
                     AreaUtility.AreaAllowedLabel_Area(area),
                     ManagerWorkGiverDefOf.Milk.gerund
                 )
                 .Resolve(),
-            AreaAssignReason.Shearing => "ColonyManagerRedux.Livestock.Logs.AssigningToAreaFor"
-                .Translate(
+            AreaAssignReason.Shearing => LanguageData
+                .Livestock.Logs.AssigningToAreaFor(
                     animal,
                     AreaUtility.AreaAllowedLabel_Area(area),
                     ManagerWorkGiverDefOf.Shear.gerund
                 )
                 .Resolve(),
-            AreaAssignReason.Training => "ColonyManagerRedux.Livestock.Logs.AssigningToAreaFor"
-                .Translate(
+            AreaAssignReason.Training => LanguageData
+                .Livestock.Logs.AssigningToAreaFor(
                     animal,
                     AreaUtility.AreaAllowedLabel_Area(area),
                     ManagerWorkGiverDefOf.Train.gerund
                 )
                 .Resolve(),
-            AreaAssignReason.Trained => "ColonyManagerRedux.Livestock.Logs.AssigningToAreaFor"
-                .Translate(
+            AreaAssignReason.Trained => LanguageData
+                .Livestock.Logs.AssigningToAreaFor(
                     animal,
                     AreaUtility.AreaAllowedLabel_Area(area),
-                    "ColonyManagerRedux.Livestock.Trained".Translate()
+                    LanguageData.Livestock.Trained
                 )
                 .Resolve(),
-            AreaAssignReason.Restrict => "ColonyManagerRedux.Livestock.Logs.AssigningToArea"
-                .Translate(animal, AreaUtility.AreaAllowedLabel_Area(area))
+            AreaAssignReason.Restrict => LanguageData
+                .Livestock.Logs.AssigningToArea(animal, AreaUtility.AreaAllowedLabel_Area(area))
                 .Resolve(),
             _ => throw new ArgumentException($"Unexpected {nameof(AreaAssignReason)} {reason}"),
         };
@@ -1433,20 +1849,20 @@ internal sealed partial class ManagerJob_Livestock
             );
 
         var i = 0;
-        foreach (var (animal, area, reason) in data.AreasToSet)
+        foreach (var (animal, area, reason) in Utilities_Planning.TakeEach(data.AreasToSet))
         {
-            if (!animal.DestroyedOrNull())
+            if (IsStillOurs(animal) && IsStillInGame(area))
             {
-                var currentArea = animal.playerSettings.AreaRestrictionInPawnCurrentMap;
-                var changed = currentArea != area;
-                animal.playerSettings.AreaRestrictionInPawnCurrentMap = area;
+                var changed = animal.playerSettings.AreaRestrictionInPawnCurrentMap != area;
 
-                // matches the pre-existing quirk noted in PlanAreaRestrictions: the culling
-                // reason always re-applies + logs, but only counts as work done if the area
-                // actually changed.
-                workDone.Value |= reason != AreaAssignReason.Culling || changed;
-
-                jobLog.AddDetail(BuildAreaLogMessage(reason, animal, area), animal);
+                // DecideArea plans the culling reason even without a change. It is applied and
+                // logged, but only counts as work done if the area actually changed.
+                if (changed || reason == AreaAssignReason.Culling)
+                {
+                    animal.playerSettings.AreaRestrictionInPawnCurrentMap = area;
+                    workDone.Value |= changed;
+                    jobLog.AddDetail(BuildAreaLogMessage(reason, animal, area), animal);
+                }
             }
 
             i++;
@@ -1457,10 +1873,124 @@ internal sealed partial class ManagerJob_Livestock
         }
     }
 
+    private static readonly IReadOnlyList<Trigger_Threshold.Ops> MeatThresholdOps =
+    [
+        Trigger_Threshold.Ops.LowerThan,
+    ];
+
+    /// <summary>A meat threshold counting all raw meat except humanlike meat.</summary>
+    private Trigger_Threshold CreateMeatThreshold()
+    {
+        var threshold = new Trigger_Threshold(this, MeatThresholdOps);
+        threshold.ThresholdFilter.SetAllow(ThingCategoryDefOf.MeatRaw, true);
+        foreach (var def in ManagerJob_Hunting.HumanLikeMeatDefs)
+        {
+            threshold.ThresholdFilter.SetAllow(def, false);
+        }
+        return threshold;
+    }
+
+    // Neither the supported ops nor the parent filter are saved.
+    private void ConfigureMeatThreshold()
+    {
+        MeatThreshold.RestrictSupportedOps(MeatThresholdOps);
+        MeatThreshold.AllowAnyThresholdChanged = ConfigureMeatThresholdParentFilter;
+        ConfigureMeatThresholdParentFilter();
+    }
+
+    private void ConfigureMeatThresholdParentFilter()
+    {
+        if (!MeatThreshold.AllowAnyThreshold)
+        {
+            MeatThreshold.ParentFilter.SetDisallowAll();
+            MeatThreshold.ParentFilter.SetAllow(ThingCategoryDefOf.MeatRaw, true);
+        }
+    }
+
+    private bool MeatThresholdCountsMeatOf(PawnKindDef? pawnKind) =>
+        pawnKind?.RaceProps.meatDef is { } meatDef && MeatThreshold.ThresholdFilter.Allows(meatDef);
+
+    [CoroutineSettingsMethod]
+    private Coroutine GetMeatInCorpsesCoroutine(AnyBoxed<int> count)
+    {
+        var pawnKind = TriggerPawnKind.pawnKind;
+        if (!MeatThresholdCountsMeatOf(pawnKind))
+        {
+            yield break;
+        }
+
+        var operationsPerTick = ColonyManagerReduxMod.Settings.GetOperationsPerTickForCoroutine(
+            GetMeatInCorpsesCoroutine
+        );
+        var ticksBetweenOperations =
+            ColonyManagerReduxMod.Settings.GetTicksBetweenOperationsForCoroutine(
+                GetMeatInCorpsesCoroutine
+            );
+
+        var corpses = Manager
+            .map.listerThings.ThingsInGroup(ThingRequestGroup.Corpse)
+            .ConvertAll(thing => (Corpse)thing);
+        for (var i = 0; i < corpses.Count; i++)
+        {
+            if (i > 0 && i % operationsPerTick == 0)
+            {
+                yield return new ResumeAfterTicks(ticksBetweenOperations);
+            }
+
+            // A buried corpse is inside its grave, not spawned.
+            var corpse = corpses[i];
+            if (
+                corpse is { Destroyed: false, Spawned: true }
+                && corpse.InnerPawn?.kindDef == pawnKind
+                && !corpse.IsForbidden(Faction.OfPlayer)
+                && !corpse.IsNotFresh()
+                && Manager.map.reachability.CanReachColony(corpse.Position)
+            )
+            {
+                count.Value += corpse.EstimatedMeatCount();
+            }
+        }
+    }
+
+    [CoroutineSettingsMethod]
+    private Coroutine GetMeatInSlaughterDesignationsCoroutine(AnyBoxed<int> count)
+    {
+        if (!MeatThresholdCountsMeatOf(TriggerPawnKind.pawnKind))
+        {
+            yield break;
+        }
+
+        var operationsPerTick = ColonyManagerReduxMod.Settings.GetOperationsPerTickForCoroutine(
+            GetMeatInSlaughterDesignationsCoroutine
+        );
+        var ticksBetweenOperations =
+            ColonyManagerReduxMod.Settings.GetTicksBetweenOperationsForCoroutine(
+                GetMeatInSlaughterDesignationsCoroutine
+            );
+
+        var designations = Designations;
+        for (var i = 0; i < designations.Count; i++)
+        {
+            if (i > 0 && i % operationsPerTick == 0)
+            {
+                yield return new ResumeAfterTicks(ticksBetweenOperations);
+            }
+
+            var designation = designations[i];
+            if (
+                designation.def == DesignationDefOf.Slaughter
+                && designation.target.Thing is Pawn { Dead: false, Destroyed: false } animal
+            )
+            {
+                count.Value += animal.EstimatedMeatCount();
+            }
+        }
+    }
+
     private readonly List<Designation> _tmpDesignations = [];
 
     [CoroutineSettingsMethod(HasOperationsPerTickSetting = false)]
-    private Coroutine PlanCullingJobs(
+    internal Coroutine PlanCullingJobs(
         ManagerLog jobLog,
         CullingAction cullingAction,
         LivestockWorkData data
@@ -1474,6 +2004,34 @@ internal sealed partial class ManagerJob_Livestock
         var ticksBetweenOperations =
             ColonyManagerReduxMod.Settings.GetTicksBetweenOperationsForCoroutine(PlanCullingJobs);
 
+        var meatMode = EffectiveMeatMode;
+        var meatCount = 0;
+        var storedMeatBelowTarget = false;
+        if (meatMode != LivestockMeatMode.Off)
+        {
+            yield return MeatInCorpsesCache.ForceUpdate().ResumeWhenOtherCoroutineSucceeds();
+            yield return new ResumeAfterTicks(ticksBetweenOperations);
+            yield return MeatInSlaughterDesignationsCache
+                .ForceUpdate()
+                .ResumeWhenOtherCoroutineSucceeds();
+            yield return new ResumeAfterTicks(ticksBetweenOperations);
+
+            var storedMeat = MeatThreshold.GetCurrentCount();
+            var meatInCorpses = MeatInCorpsesCache.Value;
+            var meatInDesignations = MeatInSlaughterDesignationsCache.Value;
+            storedMeatBelowTarget = !MeatThreshold.DoesCountMeetTarget(storedMeat + meatInCorpses);
+            meatCount = storedMeat + meatInCorpses + meatInDesignations;
+
+            jobLog.AddDetail(
+                LanguageData.Livestock.Logs.MeatCount(
+                    storedMeat,
+                    meatInCorpses,
+                    meatInDesignations,
+                    MeatThreshold.TargetLabel
+                )
+            );
+        }
+
         foreach (var ageSex in Utilities_Livestock.AgeSexArray)
         {
             // too many animals?
@@ -1482,14 +2040,20 @@ internal sealed partial class ManagerJob_Livestock
                 - cullingAction.GetAlreadyCulledForAgeSex(ageSex);
             var alreadyCulling = cullingAction.GetAlreadyCullingCountForAgeSex(ageSex);
             var target = TriggerPawnKind.CountTargets[(int)ageSex];
+            var minimum = MinimumCounts[(int)ageSex];
             var targetDifference = CalculateCullingTargetDifference(
                 animalCount,
                 alreadyCulling,
                 target
             );
+            var stopDifference = CalculateCullingTargetDifference(
+                animalCount,
+                alreadyCulling,
+                CullingStopBound(target, minimum, meatMode, storedMeatBelowTarget)
+            );
 
             jobLog.AddDetail(
-                "ColonyManagerRedux.Livestock.Logs.CurrentCountCulling".Translate(
+                LanguageData.Livestock.Logs.CurrentCountCulling(
                     $"ColonyManagerRedux.Livestock.Logs.{cullingAction.TranslationKey}".Translate(),
                     TriggerPawnKind.pawnKind.label,
                     ageSex.GetLabel(true),
@@ -1498,12 +2062,21 @@ internal sealed partial class ManagerJob_Livestock
                     alreadyCulling,
                     $"ColonyManagerRedux.Livestock.Logs.{cullingAction.TranslationKey}.Action".Translate(),
                     targetDifference < 0
-                        ? "ColonyManagerRedux.Livestock.Logs.TooFew".Translate(-targetDifference)
-                        : "ColonyManagerRedux.Livestock.Logs.TooMany".Translate(targetDifference)
+                        ? LanguageData.Livestock.Logs.TooFew(-targetDifference)
+                        : LanguageData.Livestock.Logs.TooMany(targetDifference)
                 )
             );
 
-            if (targetDifference > 0)
+            if (
+                ShouldCullAnother(
+                    animalCount - alreadyCulling,
+                    target,
+                    minimum,
+                    meatMode,
+                    meatCount,
+                    MeatThreshold.TargetCount
+                )
+            )
             {
                 // get list of animals in correct sort order.
                 var animalsUnsorted = TriggerPawnKind
@@ -1530,25 +2103,186 @@ internal sealed partial class ManagerJob_Livestock
                     );
                 var animals = CullingPawnSorter(ageSex, animalsUnsorted);
 
-                var animalsEnumerator = animals.GetEnumerator();
-
-                for (var i = 0; i < targetDifference && animalsEnumerator.MoveNext(); i++)
+                List<(Pawn Animal, int CountAfter)> culls;
+                (culls, meatCount) = PlanCulls(
+                    animals,
+                    animalCount,
+                    alreadyCulling,
+                    target,
+                    minimum,
+                    meatMode,
+                    meatCount,
+                    MeatThreshold.TargetCount,
+                    p => p.EstimatedMeatCount()
+                );
+                foreach (var (animal, countAfter) in culls)
                 {
-                    var animal = animalsEnumerator.Current;
-                    animalCount--;
-                    data.AnimalsToCull.Add((animal, ageSex, animalCount, target));
+                    data.AnimalsToCull.Add((animal, ageSex, countAfter, target));
                 }
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
             }
 
             // plan removing extra designations
-            if (targetDifference < 0)
+            if (stopDifference < 0)
             {
-                foreach (var animal in cullingAction.PeekCullingToStop(ageSex, -targetDifference))
+                foreach (
+                    var (animal, countAfter) in Utilities_Planning.WalkRunningCount(
+                        animalCount,
+                        1,
+                        null,
+                        cullingAction.PeekCullingToStop(ageSex, -stopDifference)
+                    )
+                )
                 {
-                    animalCount++;
-                    data.CullingsToStop.Add((animal, ageSex, animalCount, target));
+                    data.CullingsToStop.Add((animal, ageSex, countAfter, target));
                 }
+                yield return new ResumeAfterTicks(ticksBetweenOperations);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="designation"/>, one of this job's own, marks an animal for culling
+    /// by another strategy than the current one.
+    /// </summary>
+    private bool IsOutdatedCullingMark(Designation designation) =>
+        designation.def != DesignationDefOf.Tame
+        && designation.def != (CullingStrategyAction as DesignationCullingAction)?.DesignationDef;
+
+    /// <summary>
+    /// Whether <paramref name="designation"/>, one of this job's own, marks an animal for taming
+    /// while the job doesn't tame.
+    /// </summary>
+    private bool IsOutdatedTamingMark(Designation designation) =>
+        !TryTameMore && designation.def == DesignationDefOf.Tame;
+
+    /// <summary>
+    /// Whether <paramref name="bill"/> is still waiting to be performed on a living animal.
+    /// </summary>
+    private static bool IsStillQueued(Bill_Medical bill) =>
+        !bill.DeletedOrDereferenced
+        && bill.billStack.billGiver is Pawn { Dead: false }
+        && bill.billStack.Bills.Contains(bill);
+
+    /// <summary>The sterilization surgery this job has queued on <paramref name="animal"/>.</summary>
+    private Bill_Medical? QueuedSterilizeBillOn(Pawn animal) =>
+        _sterilizeBills.Find(b => b.billStack.billGiver == animal && IsStillQueued(b));
+
+    private void RemoveSterilizeBill(Bill_Medical bill)
+    {
+        bill.billStack.Delete(bill);
+        _ = _sterilizeBills.Remove(bill);
+    }
+
+    [CoroutineSettingsMethod]
+    private Coroutine ExecuteRemoveOutdatedCullingMarks(
+        ManagerLog jobLog,
+        LivestockWorkData data,
+        Boxed<bool> workDone
+    )
+    {
+        var operationsPerTick = ColonyManagerReduxMod.Settings.GetOperationsPerTickForCoroutine(
+            ExecuteRemoveOutdatedCullingMarks
+        );
+        var ticksBetweenOperations =
+            ColonyManagerReduxMod.Settings.GetTicksBetweenOperationsForCoroutine(
+                ExecuteRemoveOutdatedCullingMarks
+            );
+
+        var i = 0;
+        foreach (var designation in Utilities_Planning.TakeEach(data.OutdatedCullingMarks))
+        {
+            // The strategy may have been changed back, and the mark removed, since gather.
+            if (
+                IsOutdatedCullingMark(designation)
+                && designation.target.Thing is Pawn animal
+                && Manager.map.designationManager.DesignationOn(animal, designation.def)
+                    == designation
+            )
+            {
+                _ = RemoveDesignationOn(animal, designation.def);
+                jobLog.AddDetail(
+                    LanguageData.Livestock.Logs.RemoveOutdatedDesignation(
+                        DesignationCullingAction.ActionTextFor(designation.def),
+                        animal.Label
+                    ),
+                    animal
+                );
+                workDone.Value = true;
+            }
+
+            i++;
+            if (i % operationsPerTick == 0)
+            {
+                yield return new ResumeAfterTicks(ticksBetweenOperations);
+            }
+        }
+
+        foreach (var bill in Utilities_Planning.TakeEach(data.OutdatedSterilizeBills))
+        {
+            // The strategy may have been changed back, or the surgery finished, since gather.
+            if (CullingStrategy != LivestockCullingStrategy.Sterilize && IsStillQueued(bill))
+            {
+                var animal = bill.GiverPawn;
+                RemoveSterilizeBill(bill);
+                jobLog.AddDetail(
+                    LanguageData.Livestock.Logs.RemoveOutdatedDesignation(
+                        bill.recipe.label,
+                        animal.Label
+                    ),
+                    animal
+                );
+                workDone.Value = true;
+            }
+
+            i++;
+            if (i % operationsPerTick == 0)
+            {
+                yield return new ResumeAfterTicks(ticksBetweenOperations);
+            }
+        }
+    }
+
+    [CoroutineSettingsMethod]
+    private Coroutine ExecuteRemoveOutdatedTamingMarks(
+        ManagerLog jobLog,
+        LivestockWorkData data,
+        Boxed<bool> workDone
+    )
+    {
+        var operationsPerTick = ColonyManagerReduxMod.Settings.GetOperationsPerTickForCoroutine(
+            ExecuteRemoveOutdatedTamingMarks
+        );
+        var ticksBetweenOperations =
+            ColonyManagerReduxMod.Settings.GetTicksBetweenOperationsForCoroutine(
+                ExecuteRemoveOutdatedTamingMarks
+            );
+
+        var i = 0;
+        foreach (var designation in Utilities_Planning.TakeEach(data.OutdatedTamingMarks))
+        {
+            // Taming may have been turned back on, or the mark removed, since gather.
+            if (
+                IsOutdatedTamingMark(designation)
+                && designation.target.Thing is Pawn animal
+                && Manager.map.designationManager.DesignationOn(animal, designation.def)
+                    == designation
+            )
+            {
+                _ = RemoveDesignationOn(animal, designation.def);
+                jobLog.AddDetail(
+                    LanguageData.Livestock.Logs.RemoveOutdatedTamingDesignation(
+                        designation.def.ActionText(),
+                        animal.Label
+                    ),
+                    animal
+                );
+                workDone.Value = true;
+            }
+
+            i++;
+            if (i % operationsPerTick == 0)
+            {
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
             }
         }
@@ -1571,15 +2305,22 @@ internal sealed partial class ManagerJob_Livestock
             );
 
         var i = 0;
-        foreach (var (animal, ageSex, animalCountAfter, target) in data.AnimalsToCull)
+        foreach (
+            var (animal, ageSex, animalCountAfter, target) in Utilities_Planning.TakeEach(
+                data.AnimalsToCull
+            )
+        )
         {
-            // The execute phase is gated behind ~95% of the job's work timer, so the animal
-            // planned for culling during gather may have died or been sold by now.
-            if (!animal.DestroyedOrNull())
+            // The animal may also have been marked, or sterilized, since gather.
+            if (
+                IsStillOurs(animal)
+                && !cullingAction.IsAlreadyCulling(animal)
+                && !cullingAction.IsAlreadyCulled(animal)
+            )
             {
                 cullingAction.Cull(animal);
                 jobLog.AddDetail(
-                    "ColonyManagerRedux.Livestock.Logs.AddDesignation".Translate(
+                    LanguageData.Livestock.Logs.AddDesignation(
                         cullingAction.ActionText,
                         animal.Label,
                         ageSex.GetLabel(),
@@ -1598,13 +2339,16 @@ internal sealed partial class ManagerJob_Livestock
             }
         }
 
-        foreach (var (animal, ageSex, animalCountAfter, target) in data.CullingsToStop)
+        foreach (
+            var (animal, ageSex, animalCountAfter, target) in Utilities_Planning.TakeEach(
+                data.CullingsToStop
+            )
+        )
         {
-            if (!animal.DestroyedOrNull())
+            if (!animal.DestroyedOrNull() && cullingAction.StopCulling(animal))
             {
-                cullingAction.StopCulling(animal);
                 jobLog.AddDetail(
-                    "ColonyManagerRedux.Livestock.Logs.RemoveDesignation".Translate(
+                    LanguageData.Livestock.Logs.RemoveDesignation(
                         cullingAction.ActionText,
                         animal.Label,
                         ageSex.GetLabel(),
@@ -1659,25 +2403,23 @@ internal sealed partial class ManagerJob_Livestock
             if (!TamePastTargets)
             {
                 jobLog.AddDetail(
-                    "ColonyManagerRedux.Livestock.Logs.CurrentCountTame".Translate(
+                    LanguageData.Livestock.Logs.CurrentCountTame(
                         TriggerPawnKind.pawnKind.label,
                         ageSex.GetLabel(true),
                         animalCount,
                         target,
                         alreadyTaming,
                         targetDifference > 0
-                            ? "ColonyManagerRedux.Livestock.Logs.TooFew".Translate(targetDifference)
-                            : "ColonyManagerRedux.Livestock.Logs.TooMany".Translate(
-                                -targetDifference
-                            )
+                            ? LanguageData.Livestock.Logs.TooFew(targetDifference)
+                            : LanguageData.Livestock.Logs.TooMany(-targetDifference)
                     )
                 );
             }
             else
             {
                 jobLog.AddDetail(
-                    "ColonyManagerRedux.Livestock.Logs.TamePastTargets".Translate(
-                        "ColonyManagerRedux.Livestock.TamePastTargets".Translate(),
+                    LanguageData.Livestock.Logs.TamePastTargets(
+                        LanguageData.Livestock.TamePastTargets.Self,
                         ageSex.GetLabel(true)
                     )
                 );
@@ -1699,18 +2441,19 @@ internal sealed partial class ManagerJob_Livestock
                         TamingPawnSortScore,
                         t => t
                     )
-                    .ResumeWhenOtherCoroutineIsCompleted();
+                    .ResumeWhenOtherCoroutineSucceeds();
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
 
-                foreach (var (animal, i) in sortedAnimals.Select((a, i) => (a, i)))
+                foreach (
+                    var (animal, countAfter) in Utilities_Planning.WalkRunningCount(
+                        animalCount,
+                        1,
+                        TamePastTargets ? null : targetDifference,
+                        sortedAnimals
+                    )
+                )
                 {
-                    if (!TamePastTargets && i >= targetDifference)
-                    {
-                        break;
-                    }
-
-                    animalCount++;
-                    data.AnimalsToTame.Add((animal, ageSex, animalCount, target));
+                    data.AnimalsToTame.Add((animal, ageSex, countAfter, target));
 
                     if (++animalCounter > 0 && animalCounter % operationsPerTick == 0)
                     {
@@ -1723,15 +2466,15 @@ internal sealed partial class ManagerJob_Livestock
             if (targetDifference < 0 && !TamePastTargets)
             {
                 foreach (
-                    var animal in PeekDesignationsToRemove(
-                        DesignationDefOf.Tame,
-                        ageSex,
-                        -targetDifference
+                    var (animal, countAfter) in Utilities_Planning.WalkRunningCount(
+                        animalCount,
+                        -1,
+                        null,
+                        PeekDesignationsToRemove(DesignationDefOf.Tame, ageSex, -targetDifference)
                     )
                 )
                 {
-                    animalCount--;
-                    data.TamingsToStop.Add((animal, ageSex, animalCount, target));
+                    data.TamingsToStop.Add((animal, ageSex, countAfter, target));
 
                     if (++animalCounter > 0 && animalCounter % operationsPerTick == 0)
                     {
@@ -1756,20 +2499,24 @@ internal sealed partial class ManagerJob_Livestock
             ColonyManagerReduxMod.Settings.GetTicksBetweenOperationsForCoroutine(ExecuteTamingJobs);
 
         var i = 0;
-        foreach (var (animal, ageSex, animalCountAfter, target) in data.AnimalsToTame)
+        foreach (
+            var (animal, ageSex, animalCountAfter, target) in Utilities_Planning.TakeEach(
+                data.AnimalsToTame
+            )
+        )
         {
             // The execute phase is gated behind ~95% of the job's work timer, so the animal
-            // planned for taming during gather may have died, fled, or already been designated
-            // by the time we get here.
+            // planned for taming during gather may have died, fled, been tamed, or already been
+            // designated by the time we get here.
             if (
-                !animal.DestroyedOrNull()
-                && animal.Spawned
+                animal is { Destroyed: false, Spawned: true, Faction: null }
+                && animal.Map == Manager.map
                 && Manager.map.designationManager.DesignationOn(animal) == null
             )
             {
                 AddDesignation(new(animal, DesignationDefOf.Tame));
                 jobLog.AddDetail(
-                    "ColonyManagerRedux.Livestock.Logs.AddDesignation".Translate(
+                    LanguageData.Livestock.Logs.AddDesignation(
                         DesignationDefOf.Tame.ActionText(),
                         ageSex.GetLabel(),
                         animal.Label,
@@ -1788,13 +2535,16 @@ internal sealed partial class ManagerJob_Livestock
             }
         }
 
-        foreach (var (animal, ageSex, animalCountAfter, target) in data.TamingsToStop)
+        foreach (
+            var (animal, ageSex, animalCountAfter, target) in Utilities_Planning.TakeEach(
+                data.TamingsToStop
+            )
+        )
         {
-            if (!animal.DestroyedOrNull())
+            if (!animal.DestroyedOrNull() && RemoveDesignationOn(animal, DesignationDefOf.Tame))
             {
-                RemoveDesignationOn(animal, DesignationDefOf.Tame);
                 jobLog.AddDetail(
-                    "ColonyManagerRedux.Livestock.Logs.RemoveDesignation".Translate(
+                    LanguageData.Livestock.Logs.RemoveDesignation(
                         DesignationDefOf.Tame.ActionText(),
                         ageSex.GetLabel(),
                         animal.Label,
@@ -1882,6 +2632,86 @@ internal sealed partial class ManagerJob_Livestock
         int target
     ) => animalCount - alreadyCulling - target;
 
+    /// <summary>
+    /// Whether another animal of an age/sex group should be culled, given how many are left
+    /// once the ones already being culled are gone (<paramref name="remaining"/>) and the meat
+    /// counted so far.
+    /// </summary>
+    internal static bool ShouldCullAnother(
+        int remaining,
+        int target,
+        int minimum,
+        LivestockMeatMode meatMode,
+        int meatCount,
+        int meatTarget
+    )
+    {
+        var lowOnMeat = meatCount < meatTarget;
+        return meatMode switch
+        {
+            LivestockMeatMode.OnlyWhenLowOnMeat => remaining > target && lowOnMeat,
+            LivestockMeatMode.AlsoSlaughterForMeat => remaining > target
+                || (remaining > minimum && lowOnMeat),
+            LivestockMeatMode.Off => remaining > target,
+            _ => throw new NotImplementedException($"{meatMode} not handled"),
+        };
+    }
+
+    /// <summary>
+    /// Picks the animals of one age/sex group to cull from <paramref name="candidates"/>, in
+    /// order, while <see cref="ShouldCullAnother"/> holds. Each pick adds its
+    /// <paramref name="meatYield"/> to the meat count (not read with
+    /// <see cref="LivestockMeatMode.Off"/>).
+    /// </summary>
+    /// <returns>
+    /// The picks, each with the group's count after it (counting down from
+    /// <paramref name="animalCount"/>), and the meat count after all of them.
+    /// </returns>
+    internal static (List<(T Item, int CountAfter)> Culls, int MeatCount) PlanCulls<T>(
+        IEnumerable<T> candidates,
+        int animalCount,
+        int alreadyCulling,
+        int target,
+        int minimum,
+        LivestockMeatMode meatMode,
+        int meatCount,
+        int meatTarget,
+        Func<T, int> meatYield
+    )
+    {
+        List<(T Item, int CountAfter)> culls = [];
+        var remaining = animalCount - alreadyCulling;
+        foreach (var candidate in candidates)
+        {
+            if (!ShouldCullAnother(remaining, target, minimum, meatMode, meatCount, meatTarget))
+            {
+                break;
+            }
+            remaining--;
+            if (meatMode != LivestockMeatMode.Off)
+            {
+                meatCount += meatYield(candidate);
+            }
+            culls.Add((candidate, animalCount - culls.Count - 1));
+        }
+        return (culls, meatCount);
+    }
+
+    /// <summary>
+    /// The count of an age/sex group below which culling already under way is stopped: its
+    /// minimum while <see cref="LivestockMeatMode.AlsoSlaughterForMeat"/> is short of meat
+    /// without counting the animals already marked for slaughter, its target otherwise.
+    /// </summary>
+    internal static int CullingStopBound(
+        int target,
+        int minimum,
+        LivestockMeatMode meatMode,
+        bool storedMeatBelowTarget
+    ) =>
+        meatMode == LivestockMeatMode.AlsoSlaughterForMeat && storedMeatBelowTarget
+            ? Math.Min(target, minimum)
+            : target;
+
     // Positive means we need to tame more animals to reach the target.
     internal static int CalculateTamingTargetDifference(
         int target,
@@ -1920,8 +2750,7 @@ internal sealed partial class ManagerJob_Livestock
     /// Decides which up to <paramref name="count"/> animals currently designated with
     /// <paramref name="def"/> for <paramref name="ageSex"/> would be picked by
     /// <see cref="RemoveDesignationOn"/>, without touching the game. Picks from the end of the
-    /// tracked list first (i.e. the same "youngest/oldest" designation last-in-first-out order
-    /// the single-phase code used to remove in).
+    /// tracked list first (last-in-first-out).
     /// </summary>
     private List<Pawn> PeekDesignationsToRemove(DesignationDef def, AgeAndSex ageSex, int count)
     {
@@ -1933,9 +2762,7 @@ internal sealed partial class ManagerJob_Livestock
 
     /// <summary>
     /// Returns up to <paramref name="count"/> items from the end of <paramref name="items"/>,
-    /// most-recently-added first (i.e. <c>items[^1]</c>, then <c>items[^2]</c>, ...) - the same
-    /// order the pre-migration single-phase code removed designations in (it always called
-    /// <c>.Last()</c> repeatedly). Kept generic and side-effect-free so the selection order is
+    /// most-recently-added first (i.e. <c>items[^1]</c>, then <c>items[^2]</c>, ...). Kept generic and side-effect-free so the selection order is
     /// unit-testable without live <see cref="Designation"/>/<see cref="Pawn"/> objects.
     /// </summary>
     internal static List<TResult> TakeLastReversed<TItem, TResult>(
@@ -1954,18 +2781,20 @@ internal sealed partial class ManagerJob_Livestock
 
     /// <summary>
     /// Removes the <paramref name="def"/> designation on <paramref name="animal"/>, both from
-    /// the game and from this job's own tracking list. A no-op if the designation is already
-    /// gone by the time this runs (e.g. the animal died between gather and execute).
+    /// the game and from this job's own tracking list. Does nothing and returns false if the
+    /// designation is already gone by the time this runs (e.g. the animal died between gather and
+    /// execute).
     /// </summary>
-    private void RemoveDesignationOn(Pawn animal, DesignationDef def)
+    private bool RemoveDesignationOn(Pawn animal, DesignationDef def)
     {
         var designation = Manager.map.designationManager.DesignationOn(animal, def);
         if (designation == null)
         {
-            return;
+            return false;
         }
         _ = _designations.Remove(designation);
         designation.Delete();
+        return true;
     }
 
     internal sealed class TrainingTracker : IExposable
@@ -1973,6 +2802,13 @@ internal sealed partial class ManagerJob_Livestock
         public DefMap<TrainableDef, bool> TrainingTargets = new();
         public bool TrainYoung;
         public bool UnassignTraining;
+        public bool LimitAnimals;
+        public int AnimalLimit = 3;
+        public TrainingPriority Priority;
+        public bool PrioritizeNamed;
+        public bool PrioritizeBonded;
+        public bool IgnoreNearingEndOfLife;
+        public float EndOfLifeThreshold = 0.8f;
 
         public bool AnyEnabled
         {
@@ -2005,7 +2841,47 @@ internal sealed partial class ManagerJob_Livestock
         {
             Scribe_Values.Look(ref TrainYoung, "trainYoung");
             Scribe_Values.Look(ref UnassignTraining, "unassignTraining");
-            Scribe_Deep.Look(ref TrainingTargets, "trainingTargets");
+            Scribe_Values.Look(ref LimitAnimals, "limitAnimals");
+            Scribe_Values.Look(ref AnimalLimit, "animalLimit", 3);
+            Scribe_Values.Look(ref Priority, "priority");
+            Scribe_Values.Look(ref PrioritizeNamed, "prioritizeNamed");
+            Scribe_Values.Look(ref PrioritizeBonded, "prioritizeBonded");
+            Scribe_Values.Look(ref IgnoreNearingEndOfLife, "ignoreNearingEndOfLife");
+            Scribe_Values.Look(ref EndOfLifeThreshold, "endOfLifeThreshold", 0.8f);
+            ExposeTrainingTargets();
+        }
+
+        /// <summary>
+        /// Saves the enabled targets by def name, since a <see cref="DefMap{D, V}"/> saves its
+        /// values by position, which differs between games with different mods.
+        /// </summary>
+        private void ExposeTrainingTargets()
+        {
+            List<TrainableDef>? enabledTargets =
+                Scribe.mode == LoadSaveMode.Saving
+                    ? [.. TrainableDefs.Where(def => TrainingTargets[def])]
+                    : null;
+            Scribe_Collections.Look(ref enabledTargets, "enabledTargets", LookMode.Def);
+
+            if (Scribe.mode != LoadSaveMode.LoadingVars)
+            {
+                return;
+            }
+
+            if (enabledTargets == null)
+            {
+                // Saves from 0.28.0 and earlier have the targets by position.
+                Scribe_Deep.Look(ref TrainingTargets, "trainingTargets");
+                TrainingTargets ??= new();
+                return;
+            }
+
+            TrainingTargets = new();
+            // A def that doesn't exist in this game is loaded as null.
+            foreach (var def in enabledTargets.Where(def => def != null))
+            {
+                TrainingTargets[def] = true;
+            }
         }
 
         private void SetWantedRecursive(TrainableDef td, bool wanted)

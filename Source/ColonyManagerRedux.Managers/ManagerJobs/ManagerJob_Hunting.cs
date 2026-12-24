@@ -1,6 +1,6 @@
 ﻿// ManagerJob_Hunting.cs
 // Copyright Karel Kroeze, 2020-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 using System.Diagnostics.CodeAnalysis;
 using Verse.AI;
@@ -10,11 +10,14 @@ namespace ColonyManagerRedux.Managers;
 [HotSwappable]
 [CoroutineSettingsType]
 internal sealed class ManagerJob_Hunting
-    : ManagerJob<ManagerSettings_Hunting, ManagerJob_Hunting.HuntingWorkData>
+    : ManagerJob_Designating<
+        ManagerDefaultSettings_Hunting,
+        ManagerJob_Hunting.HuntingWorkData,
+        Pawn
+    >
 {
     // What GatherJobDataCoroutine decided needs to happen; ExecuteJobDataCoroutine applies it.
-    // Gathering only ever decides on one of these paths per run (mirroring the branches that
-    // used to early-return/yield break in the old single-phase TryDoJobCoroutine).
+    // Gathering only ever decides on one of these paths per run.
     internal enum HuntingWorkKind
     {
         // Trigger is disabled: clean up all existing designations and stop hunting.
@@ -32,20 +35,38 @@ internal sealed class ManagerJob_Hunting
     /// the game) to <see cref="ExecuteJobDataCoroutine"/> (which applies them). No field here
     /// should ever be read as a signal that a change has already happened.
     /// </summary>
-    internal sealed class HuntingWorkData
+    /// <remarks>
+    /// The designation cleanup lists are considered regardless of <see cref="Kind"/> (except
+    /// CleanUp, where CleanUp() deletes every outstanding designation anyway);
+    /// <see cref="DesignatingWorkData{TTarget}.DesignationsToRemove"/> is used only when Kind
+    /// is ReduceDesignations and <see cref="DesignatingWorkData{TTarget}.DesignationsToAdd"/>
+    /// only when it is AddDesignations.
+    /// <para>
+    /// It is saved with the game, and executed again from the top after loading, so every execute
+    /// step has to skip what is already applied.
+    /// </para>
+    /// </remarks>
+    internal sealed class HuntingWorkData : DesignatingWorkData<Pawn>, IExposable
     {
         public HuntingWorkKind Kind;
 
-        // Always considered, regardless of Kind (except CleanUp, where CleanUp() deletes
-        // every outstanding designation anyway).
-        public List<Designation> AreaDesignationsToRemove = [];
-
-        // Kind == ReduceDesignations
-        public List<(Designation Designation, int Yield, int CountAfter)> DesignationsToRemove = [];
-
         // Kind == AddDesignations
         public List<(Corpse Corpse, int Yield, int CountAfter)> CorpsesToUnforbid = [];
-        public List<(Pawn Target, int Yield, int CountAfter)> DesignationsToAdd = [];
+
+        private List<SavedDesignationTarget>? _savedCorpsesToUnforbid;
+
+        public void ExposeData()
+        {
+            Scribe_Values.Look(ref Kind, "kind");
+            ExposeDesignatingData();
+            Scribe_WorkData.LookPlan(
+                ref CorpsesToUnforbid,
+                ref _savedCorpsesToUnforbid,
+                "corpsesToUnforbid",
+                c => SavedDesignationTarget.Of(c.Corpse, c.Yield, c.CountAfter),
+                s => s.Target is Corpse corpse ? (corpse, s.Yield, s.CountAfter) : null
+            );
+        }
     }
 
     [HotSwappable]
@@ -76,24 +97,20 @@ internal sealed class ManagerJob_Hunting
             {
                 yield return managerJob
                     .TriggerThreshold.GetCurrentCountCoroutine(count)
-                    .ResumeWhenOtherCoroutineIsCompleted();
+                    .ResumeWhenOtherCoroutineSucceeds();
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
             }
             else if (chapterDef == ManagerJobHistoryChapterDefOf.CM_HistoryDesignated)
             {
                 var cachedValue = managerJob.GetYieldInDesignationsCache();
-                yield return cachedValue
-                    .DoUpdateIfNeeded(force: true)
-                    .ResumeWhenOtherCoroutineIsCompleted();
+                yield return cachedValue.ForceUpdate().ResumeWhenOtherCoroutineSucceeds();
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
                 count.Value = cachedValue.Value;
             }
             else if (chapterDef == ManagerJobHistoryChapterDefOf.CM_HistoryCorpses)
             {
                 var cachedValue = managerJob.GetYieldInCorpsesCache();
-                yield return cachedValue
-                    .DoUpdateIfNeeded(force: true)
-                    .ResumeWhenOtherCoroutineIsCompleted();
+                yield return cachedValue.ForceUpdate().ResumeWhenOtherCoroutineSucceeds();
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
                 count.Value = cachedValue.Value;
             }
@@ -112,7 +129,7 @@ internal sealed class ManagerJob_Hunting
         {
             target.Value =
                 chapterDef == ManagerJobHistoryChapterDefOf.CM_HistoryStock
-                    ? managerJob.TriggerThreshold.TargetCount
+                    ? managerJob.TriggerThreshold.EffectiveTargetCount
                     : 0;
             yield break;
         }
@@ -145,8 +162,48 @@ internal sealed class ManagerJob_Hunting
     public ref bool UnforbidCorpses => ref _unforbidCorpses;
     private bool _unforbidAllCorpses = true;
     public ref bool UnforbidAllCorpses => ref _unforbidAllCorpses;
+    private bool _unforbidHumanCorpses;
+    public ref bool UnforbidHumanCorpses => ref _unforbidHumanCorpses;
 
-    private List<Designation> _designations = [];
+    /// <summary>Whether Kill For Me is active, so jobs can use its kill designation.</summary>
+    internal static bool KillForMeAvailable => ManagerDesignationDefOf.KFM_Kill != null;
+
+    private bool _useKillForMe;
+
+    /// <summary>
+    /// Whether the job marks animals for Kill For Me's animal packs instead of for hunters. Has
+    /// no effect while <see cref="KillForMeAvailable"/> is false.
+    /// </summary>
+    public bool UseKillForMe
+    {
+        get => _useKillForMe;
+        set
+        {
+            if (_useKillForMe == value)
+            {
+                return;
+            }
+
+            // The job only tracks designations of its current def, so the ones it already
+            // placed have to go while that def is still theirs.
+            if (KillForMeAvailable)
+            {
+                CleanUp(null);
+            }
+            _useKillForMe = value;
+        }
+    }
+
+    protected override DesignationDef DesignationDef =>
+        _useKillForMe && ManagerDesignationDefOf.KFM_Kill is { } kill
+            ? kill
+            : DesignationDefOf.Hunt;
+    protected override Area? DesignationArea => HuntingGrounds;
+    protected override bool InvertDesignationArea => InvertHuntingGrounds;
+    protected override string DesignationTargetLabel => LanguageData.Hunting.Logs.Animal;
+    protected override string DesignationTargetsLabel => LanguageData.Hunting.Logs.Animals;
+
+    protected override int YieldOf(Pawn target) => target.EstimatedYield(TargetResource);
 
     private bool _animalsLockedToMap = ColonyManagerReduxMod.Settings.NewJobsShouldBeResourceLocked;
     public bool AnimalsLockedToMap
@@ -157,7 +214,7 @@ internal sealed class ManagerJob_Hunting
             if (_animalsLockedToMap != value)
             {
                 _animalsLockedToMap = value;
-                AllAnimals = null; // reset cached animals
+                RefreshAllAnimals();
             }
         }
     }
@@ -178,8 +235,6 @@ internal sealed class ManagerJob_Hunting
 
     private HuntingTargetResource _targetResource = HuntingTargetResource.Meat;
 
-    public Trigger_Threshold TriggerThreshold => (Trigger_Threshold)Trigger!;
-
     public ManagerJob_Hunting(Manager manager)
         : base(manager)
     {
@@ -197,39 +252,55 @@ internal sealed class ManagerJob_Hunting
         TriggerThreshold.SettingsChanged = Notify_ThresholdFilterChanged;
     }
 
+    internal static readonly DefaultSeeds<
+        ManagerDefaultSettings_Hunting,
+        ManagerJob_Hunting
+    > DefaultSeeds = new DefaultSeeds<ManagerDefaultSettings_Hunting, ManagerJob_Hunting>()
+        .Seed(
+            s => s.DefaultTargetResource,
+            (j, v) =>
+            {
+                j._targetResource = v;
+                j.ConfigureThresholdTriggerParentFilter();
+            }
+        )
+        .Seed(s => s.DefaultUnforbidCorpses, (j, v) => j._unforbidCorpses = v)
+        .Seed(s => s.DefaultUnforbidAllCorpses, (j, v) => j._unforbidAllCorpses = v)
+        .Seed(s => s.DefaultUnforbidHumanCorpses, (j, v) => j._unforbidHumanCorpses = v)
+        .Seed(s => s.DefaultUseKillForMe, (j, v) => j._useKillForMe = v)
+        .Seed(s => s.DefaultSyncFilterAndAllowed, (j, v) => j.SyncFilterAndAllowed = v)
+        .Seed(
+            s => s.DefaultAllowHumanLikeMeat,
+            (j, v) =>
+            {
+                foreach (var def in HumanLikeMeatDefs)
+                {
+                    j.TriggerThreshold.ThresholdFilter.SetAllow(def, v);
+                }
+            }
+        )
+        .Seed(
+            s => s.DefaultAllowInsectMeat,
+            (j, v) =>
+                j.TriggerThreshold.ThresholdFilter.SetAllow(ManagerThingDefOf.Meat_Megaspider, v)
+        )
+        .Seed(
+            s => s.DefaultAllowTwistedMeat,
+            (j, v) =>
+            {
+                if (ModsConfig.AnomalyActive)
+                {
+                    j.TriggerThreshold.ThresholdFilter.SetAllow(ManagerThingDefOf.Meat_Twisted, v);
+                }
+            }
+        );
+
     public override void PostMake()
     {
-        var huntingSettings = ManagerSettings;
+        var huntingSettings = ManagerDefaultSettings;
         if (huntingSettings != null)
         {
-            _targetResource = huntingSettings.DefaultTargetResource;
-            ConfigureThresholdTriggerParentFilter();
-
-            _unforbidCorpses = huntingSettings.DefaultUnforbidCorpses;
-            _unforbidAllCorpses = huntingSettings.DefaultUnforbidAllCorpses;
-
-            SyncFilterAndAllowed = huntingSettings.DefaultSyncFilterAndAllowed;
-
-            foreach (var def in HumanLikeMeatDefs)
-            {
-                TriggerThreshold.ThresholdFilter.SetAllow(
-                    def,
-                    huntingSettings.DefaultAllowHumanLikeMeat
-                );
-            }
-
-            TriggerThreshold.ThresholdFilter.SetAllow(
-                ManagerThingDefOf.Meat_Megaspider,
-                huntingSettings.DefaultAllowInsectMeat
-            );
-
-            if (ModsConfig.AnomalyActive)
-            {
-                TriggerThreshold.ThresholdFilter.SetAllow(
-                    ManagerThingDefOf.Meat_Twisted,
-                    huntingSettings.DefaultAllowTwistedMeat
-                );
-            }
+            DefaultSeeds.Apply(this, huntingSettings);
         }
     }
 
@@ -278,7 +349,11 @@ internal sealed class ManagerJob_Hunting
         }
     }
 
-    public IEnumerable<Corpse> Corpses
+    /// <summary>
+    /// Corpses in the hunting grounds, regardless of the unforbid settings; the meat or leather
+    /// in them counts towards the threshold when the threshold filter allows it.
+    /// </summary>
+    private IEnumerable<Corpse> CorpsesInHuntingGrounds
     {
         get
         {
@@ -288,12 +363,20 @@ internal sealed class ManagerJob_Hunting
             return corpses.Where(thing =>
                 thing?.InnerPawn != null
                 && Utilities.IsInAllowedArea(HuntingGrounds, thing.Position, InvertHuntingGrounds)
-                && (_unforbidAllCorpses || AllowedAnimals.Contains(thing.InnerPawn.kindDef))
             );
         }
     }
 
-    public List<Designation> Designations => [.. _designations];
+    /// <summary>Corpses in the hunting grounds that the unforbid settings apply to.</summary>
+    public IEnumerable<Corpse> Corpses =>
+        CorpsesInHuntingGrounds.Where(thing =>
+            ShouldUnforbidCorpse(
+                _unforbidAllCorpses,
+                _unforbidHumanCorpses,
+                AllowedAnimals.Contains(thing.InnerPawn.kindDef),
+                thing.InnerPawn.RaceProps.Humanlike
+            )
+        );
 
     public static List<ThingDef> HumanLikeMeatDefs
     {
@@ -350,13 +433,6 @@ internal sealed class ManagerJob_Hunting
 
     public override WorkTypeDef WorkTypeDef => WorkTypeDefOf.Hunting;
 
-    public override void CleanUp(ManagerLog? jobLog)
-    {
-        // clear the list of obsolete designations
-        CleanDeadDesignations(_designations, DesignationDefOf.Hunt, jobLog);
-        CleanUpDesignations(_designations, jobLog);
-    }
-
     public string? DesignationLabel(Designation designation)
     {
         if (!designation.target.HasThing)
@@ -365,13 +441,23 @@ internal sealed class ManagerJob_Hunting
         }
 
         // label, dist, yield.
-        var thing = designation.target.Thing;
-        return "ColonyManagerRedux.Job.DesignationLabel".Translate(
-            thing.LabelCap,
-            Distance(thing, Manager.map.GetBaseCenter())
+        var pawn = (Pawn)designation.target.Thing;
+        var resourceDef = SelectResourceDef(
+            TargetResource,
+            pawn.RaceProps.meatDef,
+            pawn.RaceProps.leatherDef
+        );
+        var resourceLabel =
+            resourceDef?.LabelCap.RawText
+            ?? LanguageData
+                .Hunting.TargetResource.Of(TargetResource)
+                .RawText.ToLower(CultureInfo.CurrentCulture);
+        return LanguageData.Job.DesignationLabel(
+            pawn.LabelCap,
+            Distance(pawn, Manager.map.GetBaseCenter())
                 .ToString("F0", CultureInfo.InvariantCulture),
-            thing.GetStatValue(StatDefOf.MeatAmount).ToString("F0", CultureInfo.InvariantCulture),
-            thing.def.race.meatDef.LabelCap
+            pawn.EstimatedYield(TargetResource),
+            resourceLabel
         );
     }
 
@@ -389,6 +475,8 @@ internal sealed class ManagerJob_Hunting
         Scribe_Values.Look(ref SyncFilterAndAllowed, "syncFilterAndAllowed", true);
         Scribe_Values.Look(ref _unforbidCorpses, "unforbidCorpses", true);
         Scribe_Values.Look(ref _unforbidAllCorpses, "unforbidAllCorpses", true);
+        Scribe_Values.Look(ref _unforbidHumanCorpses, "unforbidHumanCorpses", false);
+        Scribe_Values.Look(ref _useKillForMe, "useKillForMe", false);
         Scribe_Values.Look(
             ref _animalsLockedToMap,
             "animalsLockedToMap",
@@ -400,7 +488,7 @@ internal sealed class ManagerJob_Hunting
         {
             Scribe_References.Look(ref HuntingGrounds, "huntingGrounds");
 
-            Utilities.Scribe_Designations(ref _designations, Manager);
+            ScribeDesignations();
         }
         else
         {
@@ -434,6 +522,10 @@ internal sealed class ManagerJob_Hunting
         }
     }
 
+    /// <inheritdoc/>
+    public override bool ExpectedAdditionalCountFailed =>
+        GetYieldInCorpsesCache().IsFailed || GetYieldInDesignationsCache().IsFailed;
+
     public MultiTickCachedValue<int> GetYieldInCorpsesCache() =>
         TargetResource == HuntingTargetResource.Meat
             ? _corpseMeatCachedValue
@@ -456,8 +548,8 @@ internal sealed class ManagerJob_Hunting
                 GetResourceInCorpses
             );
 
-        // corpses not buried / forbidden
-        foreach (var (corpse, i) in Corpses.Select((c, i) => (c, i)))
+        // Buried corpses sit unspawned in their grave, so the lister never yields them.
+        foreach (var (corpse, i) in CorpsesInHuntingGrounds.Select((c, i) => (c, i)))
         {
             if (i > 0 && i % operationsPerTick == 0)
             {
@@ -471,17 +563,6 @@ internal sealed class ManagerJob_Hunting
                 && Manager.map.reachability.CanReachColony(corpse.Position)
             )
             {
-                // check to see if it's buried.
-                // Sarcophagus inherits grave, so we don't have to check for it separately.
-                var slotGroup = Manager.map.haulDestinationManager.SlotGroupAt(corpse.Position);
-                if (
-                    slotGroup?.parent is Building_Storage building_Storage
-                    && building_Storage.def == ThingDefOf.Grave
-                )
-                {
-                    continue;
-                }
-
                 // get the rottable comp and check how far gone it is.
                 if (!corpse.IsNotFresh())
                 {
@@ -508,15 +589,15 @@ internal sealed class ManagerJob_Hunting
             );
 
         // designated animals
-        for (var i = 0; i < _designations.Count; i++)
+        for (var i = 0; i < ManagedDesignations.Count; i++)
         {
             if (i > 0 && i % operationsPerTick == 0)
             {
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
             }
 
-            var des = _designations[i];
-            if (des.target.Thing is Pawn target)
+            var des = ManagedDesignations[i];
+            if (des.target.Thing is Pawn target && IsValidDesignatedTarget(target))
             {
                 count.Value += target.EstimatedMeatCount();
             }
@@ -535,15 +616,15 @@ internal sealed class ManagerJob_Hunting
             );
 
         // designated animals
-        for (var i = 0; i < _designations.Count; i++)
+        for (var i = 0; i < ManagedDesignations.Count; i++)
         {
             if (i > 0 && i % operationsPerTick == 0)
             {
                 yield return new ResumeAfterTicks(ticksBetweenOperations);
             }
 
-            var des = _designations[i];
-            if (des.target.Thing is Pawn target)
+            var des = ManagedDesignations[i];
+            if (des.target.Thing is Pawn target && IsValidDesignatedTarget(target))
             {
                 count.Value += target.EstimatedLeatherCount();
             }
@@ -563,16 +644,22 @@ internal sealed class ManagerJob_Hunting
 
         if (SyncFilterAndAllowed && sync)
         {
-            Sync = Utilities.SyncDirection.AllowedToFilter;
-
-            ThingDef AnimalResource(PawnKindDef animal)
+            ThingDef? AnimalResource(PawnKindDef animal)
             {
-                return TargetResource == HuntingTargetResource.Meat
-                    ? animal.RaceProps.meatDef
-                    : animal.RaceProps.leatherDef;
+                return SelectResourceDef(
+                    TargetResource,
+                    animal.RaceProps.meatDef,
+                    animal.RaceProps.leatherDef
+                );
             }
 
-            var resource = AnimalResource(animal);
+            // A race without the target resource has nothing in the threshold filter to sync.
+            if (AnimalResource(animal) is not { } resource)
+            {
+                return;
+            }
+
+            Sync = Utilities.SyncDirection.AllowedToFilter;
 
             var setAllow = Utilities_ResourceSync.ShouldResourceStayAllowed(
                 AllowedAnimals,
@@ -593,8 +680,7 @@ internal sealed class ManagerJob_Hunting
         {
             if (JobState != ManagerJobState.Completed)
             {
-                JobState = ManagerJobState.Completed;
-                jobLog.AddDetail("ColonyManagerRedux.Logs.JobCompleted".Translate());
+                jobLog.AddDetail(LanguageData.Logs.JobCompleted);
 
                 data.Value = new HuntingWorkData { Kind = HuntingWorkKind.CleanUp };
             }
@@ -616,28 +702,24 @@ internal sealed class ManagerJob_Hunting
         // Resync our own bookkeeping against designations that have disappeared or that
         // already exist in the game unbeknownst to us; this doesn't change anything in the
         // game itself, so it's safe to do while gathering.
-        CleanDeadDesignations(_designations, DesignationDefOf.Hunt, jobLog);
-        yield return new ResumeAfterTicks(ticksBetweenOperations);
-
-        var workData = new HuntingWorkData();
-        workData.AreaDesignationsToRemove.AddRange(PlanAreaCleanupDesignations());
+        CleanDeadDesignations(jobLog);
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
         AddRelevantGameDesignations(jobLog);
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
+        var workData = new HuntingWorkData();
+        var keptDesignations = PlanDesignationCleanup(workData);
+        yield return new ResumeAfterTicks(ticksBetweenOperations);
+
         // get the total count of meat in storage, expected meat in corpses and
         // expected meat in designations.
         var corpsesCachedValue = GetYieldInCorpsesCache();
-        yield return corpsesCachedValue
-            .DoUpdateIfNeeded(force: true)
-            .ResumeWhenOtherCoroutineIsCompleted();
+        yield return corpsesCachedValue.ForceUpdate().ResumeWhenOtherCoroutineSucceeds();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
         var designationsCachedValue = GetYieldInDesignationsCache();
-        yield return designationsCachedValue
-            .DoUpdateIfNeeded(force: true)
-            .ResumeWhenOtherCoroutineIsCompleted();
+        yield return designationsCachedValue.ForceUpdate().ResumeWhenOtherCoroutineSucceeds();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
         var count = new Boxed<int>(
@@ -649,13 +731,13 @@ internal sealed class ManagerJob_Hunting
         var directive = TriggerThreshold.GetDirective(count.Value);
         if (
             directive != Trigger_Threshold.Directive.Increase
-            || ColonyManagerReduxMod.Settings.ShouldRemoveMoreDesignations(_designations.Count)
+            || ColonyManagerReduxMod.Settings.ShouldRemoveMoreDesignations(keptDesignations.Count)
         )
         {
             workData.Kind = HuntingWorkKind.ReduceDesignations;
 
-            yield return PlanReduceDesignations(count, workData)
-                .ResumeWhenOtherCoroutineIsCompleted();
+            yield return PlanReduceDesignations(keptDesignations, count, workData)
+                .ResumeWhenOtherCoroutineSucceeds();
 
             data.Value = workData;
             yield break;
@@ -664,16 +746,13 @@ internal sealed class ManagerJob_Hunting
         workData.Kind = HuntingWorkKind.AddDesignations;
 
         jobLog.AddDetail(
-            "ColonyManagerRedux.Logs.CurrentCount".Translate(
-                count.Value,
-                TriggerThreshold.TargetCount
-            )
+            LanguageData.Logs.CurrentCount(count.Value, TriggerThreshold.TargetCountLabel)
         );
 
         // plan unforbidding corpses if allowed
         if (_unforbidCorpses)
         {
-            yield return PlanUnforbidCorpses(count, workData).ResumeWhenOtherCoroutineIsCompleted();
+            yield return PlanUnforbidCorpses(count, workData).ResumeWhenOtherCoroutineSucceeds();
             yield return new ResumeAfterTicks(ticksBetweenOperations);
 
             if (workData.CorpsesToUnforbid.Count > 0 && TriggerThreshold.DoesCountMeetTarget(count))
@@ -683,143 +762,48 @@ internal sealed class ManagerJob_Hunting
             }
         }
 
-        if (!ColonyManagerReduxMod.Settings.CanAddMoreDesignations(_designations.Count))
-        {
-            jobLog.AddDetail(
-                "ColonyManagerRedux.Logs.CantAddMoreDesignations".Translate(
-                    "ColonyManagerRedux.Hunting.Logs.Animals".Translate(),
-                    Def.label
-                )
-            );
-            data.Value = workData;
-            yield break;
-        }
-
-        // get a list of huntable animals sorted by distance (ignoring obstacles) and
-        // expected meat count. NOTE: attempted to balance cost and benefit, current formula:
-        // value = meat / ( distance ^ 2)
-        List<Pawn> huntableAnimals = [];
-        yield return GetTargetsSorted(
-                huntableAnimals,
-                IsValidUndesignatedHuntingTarget,
-                (p, d) => p.EstimatedYield(TargetResource) / d
+        yield return PlanAddDesignationsCore(
+                jobLog,
+                operationsPerTick,
+                ticksBetweenOperations,
+                keptDesignations.Count,
+                count,
+                workData
             )
-            .ResumeWhenOtherCoroutineIsCompleted();
-        yield return new ResumeAfterTicks(ticksBetweenOperations);
-
-        if (huntableAnimals.Count == 0)
-        {
-            jobLog.AddDetail(
-                "ColonyManagerRedux.Logs.NoValidTargets".Translate(
-                    "ColonyManagerRedux.Hunting.Logs.Animals".Translate(),
-                    Def.label
-                )
-            );
-            data.Value = workData;
-            yield break;
-        }
-
-        var sortedYields = huntableAnimals.Select(a => a.EstimatedYield(TargetResource)).ToList();
-        var designateCount = Utilities_Plants.ComputeNumberToDesignate(
-            count.Value,
-            sortedYields,
-            _designations.Count,
-            TriggerThreshold.DoesCountMeetTarget,
-            ColonyManagerReduxMod.Settings.CanAddMoreDesignations
-        );
-        for (var i = 0; i < designateCount; i++)
-        {
-            var animal = huntableAnimals[i];
-            var yield = sortedYields[i];
-            count.Value += yield;
-            workData.DesignationsToAdd.Add((animal, yield, count.Value));
-
-            if (i > 0 && i % operationsPerTick == 0)
-            {
-                yield return new ResumeAfterTicks(ticksBetweenOperations);
-            }
-        }
+            .ResumeWhenOtherCoroutineSucceeds();
 
         data.Value = workData;
     }
 
     /// <summary>
-    /// Decides whether a designation whose target either has no thing, or whose thing is no
-    /// longer inside the configured hunting grounds, should be removed. Pure function, kept
-    /// separate so it's unit-testable without a live <see cref="Map"/>.
+    /// Decides whether a corpse is eligible to be unforbidden, given the job's corpse-unforbid
+    /// settings. Unforbidding a disallowed animal's corpse (<paramref name="unforbidAllCorpses"/>)
+    /// is gated separately from unforbidding a humanlike corpse
+    /// (<paramref name="unforbidHumanCorpses"/>), so that "also unforbid corpses of disallowed
+    /// animals" does not implicitly sweep up human corpses too.
     /// </summary>
-    internal static bool ShouldRemoveForAreaCleanup(bool hasThing, bool inAllowedArea) =>
-        !hasThing || !inAllowedArea;
-
-    /// <summary>
-    /// Decides which designations need to be removed because their target has vanished or has
-    /// left the configured hunting grounds, without deleting anything yet.
-    /// </summary>
-    private List<Designation> PlanAreaCleanupDesignations()
-    {
-        List<Designation> toRemove = [];
-        foreach (var des in _designations)
-        {
-            var inAllowedArea =
-                des.target.HasThing
-                && Utilities.IsInAllowedArea(
-                    HuntingGrounds,
-                    des.target.Thing.Position,
-                    InvertHuntingGrounds
-                );
-            if (ShouldRemoveForAreaCleanup(des.target.HasThing, inAllowedArea))
-            {
-                toRemove.Add(des);
-            }
-        }
-        return toRemove;
-    }
+    internal static bool ShouldUnforbidCorpse(
+        bool unforbidAllCorpses,
+        bool unforbidHumanCorpses,
+        bool isAllowedAnimal,
+        bool isHumanlike
+    ) => (unforbidAllCorpses || isAllowedAnimal) && (unforbidHumanCorpses || !isHumanlike);
 
     [CoroutineSettingsMethod]
-    private Coroutine PlanReduceDesignations(Boxed<int> count, HuntingWorkData data)
-    {
-        var operationsPerTick = ColonyManagerReduxMod.Settings.GetOperationsPerTickForCoroutine(
-            PlanReduceDesignations
-        );
-        var ticksBetweenOperations =
+    private Coroutine PlanReduceDesignations(
+        List<Designation> keptDesignations,
+        Boxed<int> count,
+        HuntingWorkData data
+    ) =>
+        PlanReduceDesignationsCore(
+            ColonyManagerReduxMod.Settings.GetOperationsPerTickForCoroutine(PlanReduceDesignations),
             ColonyManagerReduxMod.Settings.GetTicksBetweenOperationsForCoroutine(
                 PlanReduceDesignations
-            );
-
-        List<Designation> sortedDesignations = [];
-        yield return GetThingsSorted(
-                _designations.Where(d => d.target.HasThing),
-                sortedDesignations,
-                _ => true,
-                (p, d) => -p.EstimatedYield(TargetResource) / d,
-                d => (Pawn)d.target.Thing
-            )
-            .ResumeWhenOtherCoroutineIsCompleted();
-        yield return new ResumeAfterTicks(ticksBetweenOperations);
-
-        var sortedYields = sortedDesignations
-            .Select(d => ((Pawn)d.target.Thing).EstimatedYield(TargetResource))
-            .ToList();
-        var removeCount = Utilities_Plants.ComputeReduceCount(
-            count.Value,
-            sortedYields,
-            _designations.Count,
-            TriggerThreshold.DoesCountMeetTarget,
-            ColonyManagerReduxMod.Settings.ShouldRemoveMoreDesignations
+            ),
+            keptDesignations,
+            count,
+            data
         );
-        for (var i = 0; i < removeCount; i++)
-        {
-            var designation = sortedDesignations[i];
-            var yield = sortedYields[i];
-            count.Value -= yield;
-            data.DesignationsToRemove.Add((designation, yield, count.Value));
-
-            if (i > 0 && i % operationsPerTick == 0)
-            {
-                yield return new ResumeAfterTicks(ticksBetweenOperations);
-            }
-        }
-    }
 
     // originally copypasta from autohuntbeacon by Carry
     // https://ludeon.com/forums/index.php?topic=8930.0
@@ -836,21 +820,24 @@ internal sealed class ManagerJob_Hunting
 
         foreach (var (corpse, i) in Corpses.Select((c, i) => (c, i)))
         {
-            if (TriggerThreshold.DoesCountMeetTarget(count))
-            {
-                yield break;
-            }
+            // Only what the threshold filter allows counts towards the target; corpses it
+            // doesn't allow are still unforbidden, but add nothing to the count.
+            var counted = IsCountedResource(corpse);
+            var targetMet = counted && TriggerThreshold.DoesCountMeetTarget(count);
 
             // don't unforbid corpses in storage - we're going to assume they were
             // intentionally forbidden.
-            if (corpse != null && !corpse.IsInAnyStorage() && corpse.IsForbidden(Faction.OfPlayer))
+            if (
+                !targetMet
+                && corpse != null
+                && !corpse.IsInAnyStorage()
+                && corpse.IsForbidden(Faction.OfPlayer)
+                && !corpse.IsNotFresh()
+            )
             {
-                if (!corpse.IsNotFresh())
-                {
-                    var yield = corpse.EstimatedYield(TargetResource);
-                    count.Value += yield;
-                    data.CorpsesToUnforbid.Add((corpse, yield, count.Value));
-                }
+                var yield = counted ? corpse.EstimatedYield(TargetResource) : 0;
+                count.Value += yield;
+                data.CorpsesToUnforbid.Add((corpse, yield, count.Value));
             }
 
             if (i > 0 && i % operationsPerTick == 0)
@@ -874,134 +861,51 @@ internal sealed class ManagerJob_Hunting
 
         if (data.Kind == HuntingWorkKind.CleanUp)
         {
-            // Matches the old behavior of not counting a completion cleanup as "work done"
-            // for this cycle.
+            // A completion cleanup doesn't count as "work done" for this cycle.
             CleanUp(jobLog);
+            // Only once cleaned up, so that a run discarded before this is planned again.
+            JobState = ManagerJobState.Completed;
             yield break;
         }
 
-        ExecuteAreaCleanupDesignations(jobLog, data);
+        ExecuteDesignationCleanup(jobLog, data);
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
         if (data.Kind == HuntingWorkKind.ReduceDesignations)
         {
             yield return ExecuteReduceDesignations(jobLog, data, workDone)
-                .ResumeWhenOtherCoroutineIsCompleted();
+                .ResumeWhenOtherCoroutineSucceeds();
             yield break;
         }
 
         yield return ExecuteUnforbidCorpses(jobLog, data, workDone)
-            .ResumeWhenOtherCoroutineIsCompleted();
+            .ResumeWhenOtherCoroutineSucceeds();
         yield return new ResumeAfterTicks(ticksBetweenOperations);
 
         yield return ExecuteAddDesignations(jobLog, data, workDone)
-            .ResumeWhenOtherCoroutineIsCompleted();
+            .ResumeWhenOtherCoroutineSucceeds();
     }
 
-    private void ExecuteAreaCleanupDesignations(ManagerLog jobLog, HuntingWorkData data)
-    {
-        var missingThingCount = 0;
-        var incorrectAreaCount = 0;
-        foreach (var des in data.AreaDesignationsToRemove)
-        {
-            // The execute phase is gated behind ~95% of the job's work timer, so re-check
-            // that the condition which flagged this designation during gather still holds
-            // before deleting it.
-            var hasThing = des.target.HasThing;
-            var inAllowedArea =
-                hasThing
-                && Utilities.IsInAllowedArea(
-                    HuntingGrounds,
-                    des.target.Thing.Position,
-                    InvertHuntingGrounds
-                );
-            if (!ShouldRemoveForAreaCleanup(hasThing, inAllowedArea))
-            {
-                continue;
-            }
-
-            if (!hasThing)
-            {
-                missingThingCount++;
-            }
-            else
-            {
-                incorrectAreaCount++;
-            }
-            des.Delete();
-            _ = _designations.Remove(des);
-        }
-        if (missingThingCount != 0 || incorrectAreaCount != 0)
-        {
-            jobLog.AddDetail(
-                "ColonyManagerRedux.Logs.CleanAreaDesignations".Translate(
-                    missingThingCount + incorrectAreaCount,
-                    missingThingCount,
-                    incorrectAreaCount,
-                    Def.label
-                )
-            );
-        }
-    }
+    protected override bool IsDisallowedDesignation(Designation des) =>
+        des.target.Thing is Pawn pawn && !AllowedAnimals.Contains(pawn.kindDef);
 
     [CoroutineSettingsMethod]
     private Coroutine ExecuteReduceDesignations(
         ManagerLog jobLog,
         HuntingWorkData data,
         Boxed<bool> workDone
-    )
-    {
-        var operationsPerTick = ColonyManagerReduxMod.Settings.GetOperationsPerTickForCoroutine(
-            ExecuteReduceDesignations
-        );
-        var ticksBetweenOperations =
+    ) =>
+        ExecuteReduceDesignationsCore(
+            jobLog,
+            data,
+            ColonyManagerReduxMod.Settings.GetOperationsPerTickForCoroutine(
+                ExecuteReduceDesignations
+            ),
             ColonyManagerReduxMod.Settings.GetTicksBetweenOperationsForCoroutine(
                 ExecuteReduceDesignations
-            );
-
-        var i = 0;
-        foreach (var (designation, yieldAmount, countAfter) in data.DesignationsToRemove)
-        {
-            var animal = (Pawn)designation.target.Thing;
-            designation.Delete();
-            _ = _designations.Remove(designation);
-
-            // The target planned for removal during gather may already be gone by the time
-            // the (now much later) execute phase actually runs; the designation is still
-            // cleaned up above, but there's nothing to report in that case.
-            if (!animal.DestroyedOrNull())
-            {
-                jobLog.AddDetail(
-                    "ColonyManagerRedux.Logs.RemoveDesignation".Translate(
-                        DesignationDefOf.Hunt.ActionText(),
-                        "ColonyManagerRedux.Hunting.Logs.Animal".Translate(),
-                        animal.Label,
-                        yieldAmount,
-                        countAfter,
-                        TriggerThreshold.TargetLabel
-                    ),
-                    animal
-                );
-                workDone.Value = true;
-            }
-
-            i++;
-            if (i > 0 && i % operationsPerTick == 0)
-            {
-                yield return new ResumeAfterTicks(ticksBetweenOperations);
-            }
-        }
-
-        if (!workDone.Value)
-        {
-            jobLog.AddDetail(
-                "ColonyManagerRedux.Logs.TargetsAlreadySatisfied".Translate(
-                    "ColonyManagerRedux.Hunting.Logs.Animals".Translate(),
-                    Def.label
-                )
-            );
-        }
-    }
+            ),
+            workDone
+        );
 
     [CoroutineSettingsMethod]
     private Coroutine ExecuteUnforbidCorpses(
@@ -1022,12 +926,13 @@ internal sealed class ManagerJob_Hunting
         foreach (var (corpse, yieldAmount, countAfter) in data.CorpsesToUnforbid)
         {
             // The target planned for unforbidding during gather may have been destroyed,
-            // hauled into storage, or re-forbidden by the time the (now much later) execute
-            // phase actually runs; re-validate before touching it.
+            // hauled into storage, unforbidden, or started rotting by the time the (now much
+            // later) execute phase actually runs; re-validate before touching it.
             if (
                 corpse.DestroyedOrNull()
                 || corpse.IsInAnyStorage()
                 || !corpse.IsForbidden(Faction.OfPlayer)
+                || corpse.IsNotFresh()
             )
             {
                 continue;
@@ -1037,11 +942,11 @@ internal sealed class ManagerJob_Hunting
             workDone.Value = true;
 
             jobLog.AddDetail(
-                "ColonyManagerRedux.Hunting.Logs.UnforbidCorpse".Translate(
+                LanguageData.Hunting.Logs.UnforbidCorpse(
                     corpse.Label,
                     yieldAmount,
                     countAfter,
-                    TriggerThreshold.TargetCount
+                    TriggerThreshold.TargetCountLabel
                 ),
                 corpse
             );
@@ -1059,92 +964,26 @@ internal sealed class ManagerJob_Hunting
         ManagerLog jobLog,
         HuntingWorkData data,
         Boxed<bool> workDone
-    )
-    {
-        var operationsPerTick = ColonyManagerReduxMod.Settings.GetOperationsPerTickForCoroutine(
-            ExecuteAddDesignations
-        );
-        var ticksBetweenOperations =
+    ) =>
+        ExecuteAddDesignationsCore(
+            jobLog,
+            data,
+            ColonyManagerReduxMod.Settings.GetOperationsPerTickForCoroutine(ExecuteAddDesignations),
             ColonyManagerReduxMod.Settings.GetTicksBetweenOperationsForCoroutine(
                 ExecuteAddDesignations
-            );
+            ),
+            workDone
+        );
 
-        var i = 0;
-        foreach (var (animal, yieldAmount, countAfter) in data.DesignationsToAdd)
-        {
-            // The target planned for designation during gather may have been destroyed,
-            // despawned, or killed by the time the (now much later) execute phase actually
-            // runs; re-validate before designating it.
-            if (animal.DestroyedOrNull())
-            {
-                continue;
-            }
+    // Another hunting job may have marked the animal with the other designation since it was
+    // planned; an animal must not be marked for both hunters and packs. It may also have been tamed,
+    // which removes its designations, or have left the hunting grounds.
+    protected override bool CanStillDesignate(Pawn target) =>
+        base.CanStillDesignate(target)
+        && IsValidDesignatedTarget(target)
+        && Manager.map.designationManager.DesignationOn(target) == null;
 
-            AddDesignation(new(animal, DesignationDefOf.Hunt));
-            workDone.Value = true;
-
-            jobLog.AddDetail(
-                "ColonyManagerRedux.Logs.AddDesignation".Translate(
-                    DesignationDefOf.Hunt.ActionText(),
-                    "ColonyManagerRedux.Hunting.Logs.Animal".Translate(),
-                    animal.Label,
-                    yieldAmount,
-                    countAfter,
-                    TriggerThreshold.TargetLabel
-                ),
-                animal
-            );
-
-            i++;
-            if (i > 0 && i % operationsPerTick == 0)
-            {
-                yield return new ResumeAfterTicks(ticksBetweenOperations);
-            }
-        }
-    }
-
-    private void AddDesignation(Designation des, bool addToGame = true)
-    {
-        // add to game
-        if (addToGame)
-        {
-            Manager.map.designationManager.AddDesignation(des);
-        }
-
-        // add to internal list
-        _designations.Add(des);
-    }
-
-    private void AddRelevantGameDesignations(ManagerLog jobLog)
-    {
-        // get list of game designations not managed by this job that could have been assigned
-        // by this job.
-        var addedCount = 0;
-        List<LocalTargetInfo> newTargets = [];
-        foreach (
-            var des in Manager
-                .map.designationManager.SpawnedDesignationsOfDef(DesignationDefOf.Hunt)
-                .Except(_designations)
-                .Where(des => IsValidDesignatedHuntingTarget(des.target))
-        )
-        {
-            addedCount++;
-            AddDesignation(des, false);
-            newTargets.Add(des.target);
-        }
-        if (addedCount > 0)
-        {
-            jobLog.AddDetail(
-                "ColonyManagerRedux.Logs.AddRelevantGameDesignations".Translate(
-                    addedCount,
-                    Def.label
-                ),
-                newTargets
-            );
-        }
-    }
-
-    private bool IsValidUndesignatedHuntingTarget(Pawn target) =>
+    protected override bool IsValidUndesignatedTarget(Pawn target) =>
         target.RaceProps.Animal
         && target.Map == Manager.map
         && !target.health.Dead
@@ -1157,10 +996,7 @@ internal sealed class ManagerJob_Hunting
         && Utilities.IsInAllowedArea(HuntingGrounds, target.Position, InvertHuntingGrounds)
         && IsReachable(target, PathEndMode.Touch);
 
-    private bool IsValidDesignatedHuntingTarget(LocalTargetInfo t) =>
-        t.HasThing && t.Thing is Pawn pawn && IsValidDesignatedHuntingTarget(pawn);
-
-    private bool IsValidDesignatedHuntingTarget(Pawn target) =>
+    protected override bool IsValidDesignatedTarget(Pawn target) =>
         target.RaceProps.Animal
         && target.Map == Manager.map
         && !target.health.Dead
@@ -1216,11 +1052,7 @@ internal sealed class ManagerJob_Hunting
             TriggerThreshold.ParentFilter.SetDisallowAll();
             if (TargetResource == HuntingTargetResource.Meat)
             {
-                foreach (
-                    var item in Utilities_Hunting
-                        .GetMapPawnKindDefs(Manager, false)
-                        .Where(IsValidResource)
-                )
+                foreach (var item in AllAnimals.Where(IsValidResource))
                 {
                     TriggerThreshold.ParentFilter.SetAllow(item.RaceProps.meatDef, true);
                 }
@@ -1240,11 +1072,7 @@ internal sealed class ManagerJob_Hunting
             }
             else
             {
-                foreach (
-                    var item in Utilities_Hunting
-                        .GetMapPawnKindDefs(Manager, false)
-                        .Where(IsValidResource)
-                )
+                foreach (var item in AllAnimals.Where(IsValidResource))
                 {
                     TriggerThreshold.ParentFilter.SetAllow(item.RaceProps.leatherDef, true);
                 }

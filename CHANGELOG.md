@@ -11,6 +11,445 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The manager's own starting research projects are no longer re-finished on every map load. Previously, loading a save re-ran the research completion logic for them each time, which also re-triggered every other mod's research-completed hooks in the middle of loading — visible in logs as errors from mods that listen for finished research (e.g. a NullReferenceException from Nice Research Tab's research queue on each load). The retroactive finish now only applies to projects that aren't already finished, so it runs once when it actually has something to do.
 
+## [0.29.0] - 2026-12-23
+
+### Dependencies
+
+- ilyvion's Laboratory: v0.32.0
+
+> [!IMPORTANT]  
+> This release requires an update to ilyvion's Laboratory!
+
+### Added
+
+- Jobs with a threshold can be set to 'No threshold', which keeps them active no matter how much you have in stock, until you suspend them. Choose it from the comparison menu in the threshold details on the Hunting, Forestry, Foraging and Mining tabs and for Production jobs that consume surplus, or with the 'No threshold' toggle for Production jobs that maintain stock.
+- For mod authors: jobs using Trigger_Threshold's AllOps or AccumulationOnlyOps now also offer 'No threshold'. See the wiki's ManagerJob page.
+- Colony Manager now explains itself through the game's learning helper. New lessons cover what the mod does, setting up a job, getting it managed, thresholds, job priorities and each of the manager tabs. They show up when they become relevant and highlight the parts of the screen they talk about. You can also read them at any time from the learning helper's full list, and turning off the learning helper turns them off too.
+- For mod authors: a manager tab can have a learning helper lesson of its own, set with ManagerDef's managerTabConceptDef. See the wiki's Learning-helper-lessons page.
+- Hunting jobs can mark their animals for [Kill For Me](https://steamcommunity.com/sharedfiles/filedetails/?id=1629854111)'s animal packs instead of for your hunters, with the new 'Use Kill For Me' setting shown when that mod is active. Each job has its own setting, so one job can have dangerous animals hunted while another sends your packs after the harmless ones. The default for new jobs is on the Hunting page of the 'Job Defaults' settings tab. Implements [#7](https://github.com/ilyvion/colony-manager-redux/issues/7).
+- Managers no longer keep working on a job that never finishes. After 12 in-game hours of work on one job, not counting breaks, they stop and go on to the next one, and the stopped job is tried again on its next update. If it takes too long twice in a row, it's suspended and tells you why. You can change the limit, or turn it off, with the new 'Time limit for working on a job' setting on the 'Shared' settings tab.
+- For mod authors: interrupted work is continued, and the time limit applies, for every manager job, including those from other mods. If your job has settings it doesn't export, list them in ManagerJob.SettingsLeftOutOfExport. To let a job continue after loading a save too, implement IExposable on its work data. See the wiki's ManagerJob page.
+- Thresholds that allow buildings, such as furniture or sculptures, have a new 'Count installed buildings' setting. Turn it on to count the buildings you've installed on the map as well as the packed ones, or off to count only packed ones. It's off for new jobs, and you can change that default on the 'Shared' settings tab. Existing jobs with 'Count all on map' on, which already counted installed buildings, start with it on.
+- For mod authors: Trigger_Threshold.CountInstalledBuildings tells whether a job's threshold counts installed buildings, and Utilities.CountProducts, TryCountProducts and CountProductsCoroutine have overloads that take it. See the wiki's ManagerJob page.
+
+### Changed
+
+- Interrupting a manager no longer throws away the work done so far. Whether the colonist left to eat or sleep, was drafted or fled, or an AI manager lost power, the next colonist or AI manager to manage on that map continues where the work stopped. The job starts over if you change its settings or force an update in the meantime, or if nobody continues it within a day. It also starts over after loading a save, except for a Hunting, Forestry, Foraging, Mining, Production or Livestock job whose manager had already worked out what to do: it continues from there.
+
+### Fixed
+
+- Forestry jobs set to clear areas no longer take a very long time to finish when the area is large, such as the whole home area. The time now depends on how many of the plants you've allowed are in the area, not on the area's size. Fixes [#23](https://github.com/ilyvion/colony-manager-redux/issues/23).
+- The Power tab no longer shows production as consumption, or fails to draw its contents, when the buildings of one type produce more than about 2.1 GW together, as is possible with some mods' generators. Such values are now shown as 2.1 GW.
+- Colonists managing at a manager station now take breaks to eat and sleep instead of working until they starve or collapse. Colonists you ordered to manage hold out longer, until they're urgently hungry or very tired.
+- Jobs no longer act on decisions that stopped applying while a manager was working on them. For example, they could mark an animal that had been tamed, a harvested plant that had yet to regrow or a chunk that was already stored, unforbid a corpse that had started rotting, or queue a sterilization for an animal that was already sterilized.
+- Livestock jobs no longer log an error when you mark an animal yourself just before the job does.
+- Deleting or suspending a job while a manager is working on it now stops the work right away. Previously, the manager would finish the job anyway, which could leave behind orders, such as hunting or harvesting designations, that no job was in charge of. The manager moves on to the next job that is due, if there is one.
+- The progress bar of a colonist managing at a manager station no longer stops at 95% while the job's changes are being carried out, and the colonist now keeps gaining Intellectual experience during that time.
+- Hunting, Forestry, Foraging and Mining jobs no longer leave their designations behind when they reach their target but the manager is interrupted before removing them. Previously, colonists kept working on those designations, taking your stock past the target.
+- Mining jobs that control deep drills no longer fail with an error when one of the drills has been uninstalled.
+- Mining jobs no longer report switching the same deep drill on or off every time they run while it is still waiting for a colonist to flick it.
+- Manager logs that mention rocks or stone chunks no longer cause errors when loading a save, and clicking such an entry still takes you to the right place.
+- Mining jobs set to 'Check explicitly for safe roof supports' no longer mark all the rocks holding up the same roof for mining, which could make the roof collapse once they were mined. Rocks already marked for mining no longer count as support, and buildings that hold up a roof are now checked before they're marked for deconstruction too.
+- Production jobs no longer set, and log that they updated, the allowed ingredients of the same bills again after every save. This affected recipes with fixed ingredients, such as components.
+- Thresholds now count packed buildings, such as furniture waiting to be installed, as the building they contain, including its quality and hit points. Previously, they were only counted if the threshold allowed everything, which also logged an error about MinifiedThing.
+- Thresholds that count a single stockpile no longer count a building installed in it once for every cell it covers.
+- Production jobs with a reserve on an ingredient that is a building, as some mods' recipes may have, no longer count installed buildings toward the reserve. Bills can only use packed ones, so they could use up more of those than the reserve allows.
+
+## [0.28.1] - 2026-12-21
+
+### Fixed
+
+- The threshold tooltip of a Production job that maintains stock no longer says to click for threshold details, which aren't available for those jobs.
+- Switching a Production job from maintaining stock to consuming surplus now makes its existing bills repeat forever. They kept their old repeat count and stopped once it ran out.
+- Trading jobs can now be exported and saved in templates, so your sell and buy entries and other trading settings can be brought to other saves. If the map you import into already has trade entries, they're kept, and only entries for things or categories it doesn't trade yet are added.
+- Exported Livestock jobs and templates now include their training settings: which skills to train, and options such as training young animals and the training limit. They were left out, so imported jobs had all training turned off. Exports and templates saved before this update don't contain these settings, so save them again to include them.
+
+## [0.28.0] - 2026-12-21
+
+### Added
+
+- Integration with TD Enhancement Pack - Continued: areas it marks as 'not for colonists' or 'not for animals' are hidden from the manager's matching area pickers while its 'area for types' setting is on.
+- For mod authors: area filters (AreaFilterDef) can hide areas from the manager's area pickers, depending on who the area is for. See the wiki's AreaFilter page.
+- For mod authors: UpdateInterval can take a function for its label, called each time the label is read, so a translated label follows the player's language. See the wiki's ManagerJob page.
+- Livestock jobs that butcher their excess animals have a new 'Meat' section with a meat target, counting stored meat (you choose which kinds) plus the meat expected from their corpses and from animals marked for slaughter. 'Only butcher when low on meat' lets the herd grow past its target counts while there's enough meat; 'Also butcher for meat' also butchers animals below the target counts while meat is low, down to per-age/sex minimum counts. The Livestock manager settings have matching defaults for new jobs, for all animals or per animal.
+- A 'Copy as CSV' option in the history graph's options menu, which copies the values of the period shown to the clipboard for use in a spreadsheet. The Power tab's graphs have it too.
+- A 'Purge manager history' button at the bottom of the Logs tab clears the history graphs of every job on the map at once, after asking for confirmation.
+- A 'Copy' button next to 'Delete' on the Hunting, Forestry, Foraging, Mining and Production tabs starts a new job with the selected job's settings. Areas are kept, but the job's history, priority and designations aren't.
+- With AAAA evacuation turned on, a job now logs when AAAA danger mode starts and ends, listing the areas it moved and any left as they are for lack of a safe version.
+- AAAA integration: the Job Defaults tab now has an 'AAAA evacuation' section for each job type with area settings, setting which areas new jobs use AAAA evacuation for.
+- AAAA integration: Forestry and Livestock jobs get a 'Use AAAA evacuation for all areas' toggle that turns evacuation on or off at once for every area the job currently shows a toggle for.
+- For mod authors: job comps can have default settings of their own, shown in the Job Defaults tab and applied to new jobs. See the wiki's ManagerJobCompDefaultSettings page.
+- For mod authors: the AAAA integration's job comp fields have showIfFieldWithName and showIfFieldValue settings, showing an area's evacuation toggle only while a job field has a given value, such as a job type. See the wiki's AAAA integration page.
+- For mod authors: the AAAA integration's hideIfFieldWithNameIsFalse and hideIfFieldWithNameIsTrue settings can also name a bool property of the job. See the wiki's AAAA integration page.
+- Animal Genetics integration: the Livestock page of the Job Defaults tab can set whether new Livestock jobs use Animal Genetics for taming and culling, and the gene bias they start with.
+- A 'Mod integrations' section in the mod settings' Shared tab lists each supported mod, with a button that opens its Steam Workshop page, whether it's installed and active, and any problems loading its integration.
+- The Animal Genetics gene bias sliders show each gene's weight as a percentage, and a 'Reset to equal weights' button sets every gene back to the same weight.
+- Livestock jobs have a new 'Trade' culling strategy. It marks excess animals for trade, and the Trading manager sells exactly those to any visiting or orbital trader that buys them, wherever they are on the map and without needing a sell entry. The map's Trading job is created if it doesn't exist yet.
+
+### Changed
+
+- AAAA integration: each Forestry area and the Livestock taming area now have their own evacuation toggle label, naming the area they're for.
+- AAAA integration: danger mode no longer moves the areas of settings a job currently doesn't use, such as a Livestock job's milking area while 'Send to milking area' is off, or the restriction areas of animals that can't be restricted.
+- The gravship's manager database now takes up a single cell instead of 2x2, and has a new graphic. Databases you've already built shrink to one cell.
+- The 'simple managing desk' research, which unlocks the basic manager desk, is now medieval instead of industrial, so it fits medieval modlists. Tribal colonies that haven't finished it yet also research it faster. Research you've already done in existing saves is unaffected.
+- The silver balance graph on the Trading tab no longer adds 'silver' after every number.
+- The tooltips of the reorder arrows on the Trading tab's Sell and Buy lists now explain that entries higher in the list are traded first when there isn't enough silver for everything.
+- The alert about a missing manager workspace now names what your colony can build, based on its research, such as 'Need managing spot'. An AI manager is only mentioned, there and in the 'Need manager' alert, once it's researched. Clicking the workspace alert selects the AI manager only if there's an AI persona core on the map.
+
+### Fixed
+
+- After loading a save, the Power job could show too few (or 0) producers, consumers and batteries until its next run.
+- The Production tab no longer shows an empty Ingredients section for recipes whose ingredients are all fixed, such as 'Make component'; it shows a short note instead.
+- The Livestock tab's 'Culling exceptions' section is no longer an empty box while culling is set to 'None'; it now says why the exceptions are disabled.
+- Update interval labels now follow a change of language in the game's options without a restart.
+- New Livestock jobs now start with the milkable and shearable culling exceptions set in the Livestock manager's default settings.
+- On a new install, the Livestock job defaults use 'Butcher' as their culling strategy, as they do for existing settings, instead of 'None'.
+- AAAA integration: Livestock jobs for animals that can't be restricted to an area, like cows, no longer show AAAA evacuation toggles for their area restrictions.
+- A job that was suspended because of an error still shows that error after saving and loading the game, including in the alert for jobs suspended by an error.
+- Changing a Livestock job's culling strategy left the animals it had already marked to still be slaughtered or released. Marks from the previous strategy are now removed the next time a manager works the job, and excess animals are marked for the new strategy if there is one.
+- Changing a Livestock job's culling strategy from 'Sterilize' to something else now cancels the sterilization surgeries the job had queued. The job no longer cancels sterilization surgeries you queued yourself. Surgeries queued before this update count as your own, so cancel those by hand if you don't want them.
+- Turning off 'Auto-designate animals to be tamed' on a Livestock job left the animals it had already marked to still be tamed. Those marks are now removed the next time a manager works the job, and taming marks you place yourself while the option is off are left alone. In existing saves, jobs with the option off remove all taming marks on their kind of animal once, including your own; place those again if needed.
+- Deleting a Livestock job that sterilizes its excess animals now cancels the sterilization surgeries it had queued. Surgeries you queued yourself are kept.
+- After loading a save, a job could mistake another mark on the same animal, plant or item, such as a slaughter mark you placed yourself, for its own, and later remove it. Jobs now keep track of only their own marks.
+- After loading a save, a Mining job no longer recognised the mining marks it had placed unless 'Take ownership of other mining designations' was on, so it didn't count them toward its target and left them behind when it was finished or deleted.
+
+## [0.27.0] - 2026-12-20
+
+### Added
+
+- The job lists of the Hunting, Forestry, Foraging, Mining, Production, Livestock and Logs tabs have a search box, to find a job by the text shown for it in the list.
+- Each tab of the mod settings has a button to reset that tab's settings to their defaults, and a 'Reset all settings' button resets every tab at once. The Job Defaults tab can reset the selected job type or all job types. Each reset asks for confirmation first.
+- For mod authors: Utilities.DrawToggleDefList has an overload whose drawExtraIcons returns the x of the leftmost icon it drew, so each row's label ends before those icons.
+
+### Changed
+
+- Managing now trains a manager's Intellectual skill at the game's standard learning rate, slightly slower than before.
+- For mod authors: in the AAAA integration's job comp, a jobAreaFieldName, hideIfFieldWithNameIsFalse or hideIfFieldWithNameIsTrue that isn't a field on the ManagerDef's job class, or whose field has the wrong type, is now reported as a config error at startup instead of causing errors in game. The config errors for a missing or duplicate scribeLabelPrefix now name that field correctly.
+- Jobs whose target count is limited to one stockpile count it faster, especially on maps with many items.
+- For mod authors: Trigger_Threshold.StockpileRef is obsolete and will be removed in a future version. Set Trigger_Threshold.Stockpile instead, which also updates the trigger's count.
+- Faster: the Hunting tab's animal list, the Livestock tab's animal list with Ideology, the job tabs showing Allowed Area Automatic Adapter (AAAA) evacuation settings, and the Power job's count of powered buildings and batteries.
+- If a game update changes the bill buttons that a Production job hides on the bills it manages, an error naming the affected buttons is now logged, rather than those buttons silently showing again.
+
+### Fixed
+
+- In the Hunting tab's animal tooltips, a butchering yield that only males give (from modded animals) showed the female name (or nothing) instead of the male name.
+- A Hunting job's list of designated animals showed each animal's meat yield, even when the job hunts for leather. It now shows the yield of the resource the job targets, and no longer causes an error for (modded) animals that don't give that resource.
+- A Production job no longer adds a bill to a workbench that was deconstructed or moved since the job last checked, and no longer changes a bill you deleted in the meantime. Its log entries now list every change it makes to its bills (removed, suspended, resumed, repeat count, skill range, ingredient radius, storage and allowed ingredients), not just the bills it adds.
+- Saving a job template or an export file no longer fails because one job (for example from another mod) causes an error while being prepared for export; the error is logged and the other jobs are still saved. If saving does fail, any existing file with that name is kept as it was, rather than being replaced with a broken, half-written file.
+- On RimWorld 1.6 and 1.7, the error details of a job that stopped because of an error (shown in its tab and in the job list tooltips) caused another error instead of showing what went wrong.
+- The 'Copy to clipboard' button above a job's error details, and the message shown after clicking it, couldn't be translated.
+- In the Overview and Logs tabs, the tooltip of a disabled manager's icon had no space between the manager's name and the reason it is disabled.
+- Fixed spelling mistakes in the descriptions of the manager desks and the AI manager, and in the tooltip of the Livestock tab's AAAA evacuation setting for the trained area.
+- With Allowed Area Automatic Adapter (AAAA), if an error interrupted putting a job's areas back after danger mode, the job could be left with only some of its areas. It now stays on its safe areas and tries again the next time danger mode ends.
+- With Animal Genetics, showing the Livestock tab's gene bias section made the text drawn after it in the tab use the tiny font.
+- A default template set or cleared from the Import/Export tab is now saved straight away, instead of being lost on restart unless you reopened the mod settings.
+- When a Trading job's Auto-trade falls through (the colony or trader can't pay, or the game refuses the trade, such as an organ trade the negotiator's ideoligion forbids), a message and a manager log entry now say why, instead of the trader being silently skipped.
+- Custom update intervals no longer accept zero or an interval already on the list; such entries already in your settings are removed. Deleting a custom interval no longer switches the jobs using it, or a default interval set to it, to another interval.
+- Deleting a job whose clean-up of its designations causes an error (for example a job from another mod) now still deletes it; the error is logged.
+- Deleting an area while a job (for example one from another mod) causes an error reacting to it no longer stops the other jobs from letting go of that area, and no longer interrupts the game's own handling of the deletion; the error is logged.
+- A job from another mod whose history graph is missing a value no longer fills the log with the same warning on every history update; the warning is logged once per job type, value and graph line.
+- The manager tabs no longer stutter every few seconds while showing many jobs with a target count; the shown counts are now updated in the background. A count still updates right away when you change what a job counts.
+- Choosing a different stockpile for a job's target count now updates its count, and whether the job works, right away, even while paused.
+- The Overview tab's search now matches the text shown under each job's name (such as a Production job's mode or a Trading job's status), instead of a hidden list where, for example, 'none' matched every Power and Trading job.
+- The 'Need manager workspace or AI manager' alert's tooltip said 'None have not been researched yet' when no manager workspace had been researched; it now says 'None have been researched yet'.
+- After removing a mod that adds a manager feature of its own, the game no longer logs errors about that feature's mod settings every time it starts.
+- With Allowed Area Automatic Adapter (AAAA), a job from another mod whose number of areas changed during danger mode (for example after loading a save made during danger mode with a newer version of that mod) no longer causes an error and keeps some of its safe areas when danger mode ends. The areas it still has are put back, and a warning is logged.
+- Landing a gravship: unused automatically created jobs (such as an untouched Power job) no longer trigger the job conflict question, delete the map's jobs, or show up in the conflict dialog, which now counts only conflicting jobs. 'Keep both' replaces such a job on the map with the gravship's job of the same type, as 'Merge jobs' does.
+- Allowing an animal that yields no meat or leather (such as Odyssey's small birds) in a Hunting job for that resource no longer throws an error in the manager window. The animal list now marks animals that yield none of the job's target resource.
+- The Hunting page of the Job Defaults settings tab no longer shows the 'Default threshold settings' header twice; all its threshold settings now sit in one section.
+- Long names in the Hunting tab's animal list and the Production tab's ingredient list no longer run under the icons at the right of their row. A name that doesn't fit is cut short, with the full name in its tooltip.
+
+## [0.26.1] - 2026-12-17
+
+### Fixed
+
+- Loading a save made with an earlier version mixed up the colonists' work priorities: from the 'manage' work type onwards, including work types added by mods loaded after this one, every work type got the priority of the one after it. Such saves now load with every priority on its own work type, and the new 'trade' work type turned off. If you already loaded such a save with 0.26.0 and saved it again, the mod settings now have a 'Repair work priorities' button (shown while a game is loaded) that puts them back. Use it only once, and only on such a save.
+
+## [0.26.0] - 2026-12-17
+
+### Added
+
+- A new Trading manager job automatically buys and sells goods with visiting caravans and orbital traders. On its Sell and Buy tabs, add entries for a specific thing or a whole category, each with a 'sell over' or 'buy under' amount, and reorder them to set selling or spending priority. Entries for items with quality or hit points can be limited to a range of each, much like a stockpile, so you can, for example, sell poor, tattered dusters while buying good, new ones. A thing or category can have several entries with different ranges. Conflicting or overlapping entries are flagged. Selling and buying happen in the same trade, so what you sell can help pay for what you buy. Choose between Auto-trade, which trades automatically and tells you what was traded, and Pre-trade, which opens the trade dialog pre-filled for you to review, and set a reserve of silver that auto-buying won't dip below. A colonist with the new trading work type goes to the trader, or to the comms console for orbital traders, to negotiate, and only traders that deal in something your entries cover are approached. The job can be restricted to an area, and never sells forbidden items or installed buildings or spends forbidden silver. The Trading tab tracks silver and the stock of traded items over time, and completed trades are recorded in the manager log.
+- The Trading job works with Realistic Orbital Trade: an orbital auto-trade becomes a regular agreement whose goods are exchanged by shuttle, and goods already agreed on aren't traded for again while they wait to be delivered. Goods and silver promised to a trader aren't sold or spent in other trades before its shuttle collects them.
+- A new 'Manager jobs suspended by an error' alert lists the jobs on any of your home maps that were suspended because they ran into an error, so they no longer stop working without notice. Clicking it opens the affected job's tab, cycling through them if there are several. It can be turned off in the mod's alert settings.
+- The animal, plant, tree, mineral and building lists on the Hunting, Foraging, Forestry and Mining tabs now have a search box, so you can find an entry by name in a long list.
+
+### Changed
+
+- The Delete button in the job tabs now asks for confirmation before deleting a job. Shift-click it to delete right away.
+- The manager alerts now check every home map, like the game's own alerts, instead of only the map you're looking at, so a missing manager or manager workspace, jobs that aren't updating, a superfluous manager workspace or an auto-slaughter overlap at another colony or a landed gravship is reported too. With more than one home map, an alert's tooltip names the affected maps, and clicking it switches to an affected map before opening the window, cycling through the maps if there are several.
+- Clicking the auto-slaughter overlap alert opens the conflicting Livestock job, cycling through them if there are several.
+
+### Fixed
+
+- After a gravship landing replaced the map's Power job with the one it carried, the Power tab kept showing the old, removed job, and used it to decide whether the tab could be opened at all. It now shows the gravship's job.
+- Launching a gravship without a manager database no longer warns that manager jobs will be left behind when the only jobs on the map are ones the mod created automatically and that were never used, such as a Power job that hasn't run yet.
+- When several Livestock jobs were imported together, or carried along on a gravship, their age and sex area restrictions got mixed up: the first job got the last job's areas and the others lost theirs. Each job now keeps its own.
+- With Animal Genetics, turning on its taming or culling override for a Livestock job saved before Animal Genetics was added, or before it added a new gene, caused errors every frame on the Livestock tab. Such jobs now load with a gene bias weight for every gene, starting equal for any that were missing.
+- Reordering a new Mining job's task priority order also reordered the default set in the mod settings and the order of every other Mining job created since the game started. Each job now has its own order.
+- Importing a job save or template from a damaged or incompatible file did nothing at all, with no hint of what went wrong. It now shows an error dialog and logs the error. A failed export also no longer shows a success message after the error dialog.
+- The AI manager drew only its idle power almost all the time, even while it was working, and its power readout flickered between the two. It now draws full power while it works.
+- The tooltips on the Livestock tab's Manage and Delete buttons showed untranslated text.
+- The Power job's count of producers, consumers and batteries, shown under its name in the job lists, couldn't be translated.
+- With more than one AI manager, whenever one changed the colour of its light, every AI manager's light changed to the same colour. Each AI manager's light now shows its own status.
+- The Manager window could open on the tab of a manager turned off in the mod settings, with none of the tab icons selected. It now opens on the first manager that is turned on, and shows a message when every manager is turned off.
+- With AAAA, turning a job's evacuation option off while the colony was in danger left the job on the '(Safe)' areas for good. The job now returns to its usual areas when the danger ends, whatever the option is set to.
+- With AAAA, turning a Forestry or Livestock job's evacuation option on while the colony was in danger cleared the job's areas when the danger ended, or caused an error. The job's areas are now left as they are.
+- With AAAA, if danger mode started twice without ending in between, a Forestry job kept the '(Safe)' areas alongside its usual areas after the danger ended.
+- With AAAA, deleting one of a job's usual areas while the colony was in danger put the deleted area back into the job when the danger ended. The job now drops it.
+- With more than one manager station, or more than one AI manager, on a map, several colonists and AI managers could do managing work at once and get in each other's way. Now only one does it at a time: colonists wait until no one else is managing, with 'someone else is already doing managing work on this map' as the reason, and an AI manager waits until the colonist or other AI manager is done.
+- An AI manager that lost power, or was deconstructed or destroyed, finished the managing work it had started anyway, and kept colonists from doing managing work until then. It now stops right away, like a colonist who is interrupted.
+- For mod authors: a ManagerDef without a managerTabClass, or with an abstract job, tab, settings or default settings class, is now reported as a config error at startup instead of causing errors when a map is created. Two ManagerDefs using the same managerTabClass are also reported as a config error.
+- For mod authors: ManagerJobTemplates.TryLoadTemplateJobs and ApplyTemplate returned nothing for a template saved with a different mod list, and threw its jobs away if the player then confirmed loading it. The new ManagerJobTemplates.LoadTemplateJobs, and an ApplyTemplate overload, take callbacks that run once the template has loaded, including after the player confirms. TryLoadTemplateJobs and the old ApplyTemplate are now obsolete; the old ApplyTemplate applies the jobs once the player confirms, but still returns nothing.
+- The Mining job's room division check no longer counts walking through a closed door as a way around the wall it's checking, so a wall is now kept when the only short way around it leads through a door.
+- For mod authors: the FindPathCmr pathfinding helper ignored the traversal parameters and path end mode passed to it, and always pathed as if through doors to a touching cell. It now uses the ones it's given.
+
+## [0.25.0] - 2026-12-11
+
+### Dependencies
+
+- ilyvion's Laboratory: v0.31.0
+
+> [!IMPORTANT]  
+> This release requires an update to ilyvion's Laboratory!
+
+### Added
+
+- The padlock and refresh buttons above the target lists on the Hunting, Mining, Forestry and Foraging tabs now have tooltips explaining what they do. The padlock's tooltip also says whether the list is currently locked to the map's own targets or shows every target in the game.
+
+### Changed
+
+- The 'Creating new settings instance' messages, which a fresh install or a newly added manager feature printed once per manager, now only appear with verbose logging turned on.
+- The 'No power job found, creating a new one' message, printed when the Power tab first creates its job, now only appears with verbose logging turned on.
+- The mod's verbose log messages now follow RimWorld's own 'Verbose logging' developer option. The mod's separate 'DEV: Enable verbose logging' setting is gone.
+- With verbose logging turned on, the log now also shows when a job history is created, saved or loaded, and why a colonist can or can't manage at a given manager station.
+
+### Fixed
+
+- A manager job that runs into an error partway through its work is now suspended, with the error shown in its tab, instead of carrying on with incomplete information about the colony. This could, for example, make a production job plan against a wrong stock count, or make a livestock job think all training was already set.
+- A history update that runs into an error now logs it and records nothing for that update, instead of recording a wrong value in the job's history graph.
+- An error while refreshing the Power job's building lists after loading a save or importing a job is now logged as an error naming the job.
+- If counting fails for one of a job's numbers (its threshold items, or the designated, chunk and corpse counts shown by foraging, forestry, mining and hunting jobs), the UI now shows the last count that worked, marked with a red '?' and explained in the tooltip. The error is logged once rather than every time the count is refreshed, and the same applies to livestock jobs' training check.
+- After leaving a game while a job history update was in progress, starting a new game or loading a save no longer skips each job's first history update with a warning, and later slow history updates are reported again.
+- A job history with an entry from a mod that's no longer installed no longer throws errors when its graph is drawn, or when a save with it is loaded with verbose logging turned on. The entry is labelled '<null>' instead.
+- Unlocking the Hunting tab's animal list from the map now lists every animal in alphabetical order, like the other tabs do.
+
+## [0.24.2] - 2026-11-16
+
+### Changed
+
+- When a gravship lands on a map whose only manager job is the Power job the mod created there automatically, and that job hasn't run yet, you're no longer asked which jobs to keep. The gravship's jobs are imported, and its Power job, if it carries one, replaces the automatically created one.
+
+## [0.24.1] - 2026-11-02
+
+### Fixed
+
+- Minerals found by a ground-penetrating scanner can now be chosen in the resource gathering tab when a job's mineral list is locked to the map, even if the map has no surface veins of that mineral.
+
+## [0.24.0] - 2026-11-01
+
+### Dependencies
+
+- ilyvion's Laboratory: v0.27.0
+
+> [!IMPORTANT]  
+> This release requires an update to ilyvion's Laboratory!
+
+### Added
+
+- Resource gathering jobs have a new 'Count products from processing chunks' option in their Chunks section, with a matching default in the mod settings. Turn it off if you can't smelt or stonecut chunks yet: chunks in storage or designated for hauling no longer count towards the threshold, the job stops hauling chunks, and it doesn't mine rock that only yields chunks.
+
+### Changed
+
+- For mod authors: a coroutine method marked with [CoroutineSettingsMethod] that turns off both of its settings is now logged as an error and left out of the advanced performance settings.
+
+### Fixed
+
+- The mod now always loads after RimWorld's Core, so a mod list sorted with it above Core no longer causes parent def not found errors and manager desks that appear on the map but cannot be selected.
+
+## [0.23.0] - 2026-10-25
+
+### Added
+
+- Integration with Nice Bill Tab: bills managed by a Production job are locked in its bills tab like they are in the vanilla one. Their suspend, delete, repeat mode, count, details and material controls, and the copy and paste settings options in their right-click menu, are hidden, and the bill shows the Colony Manager icon instead. They can still be reordered.
+
+### Fixed
+
+- In the Livestock tab's list of available animals, long names and counts no longer run over the icons on the right. They are shortened with an ellipsis and show the full text in a tooltip.
+
+## [0.22.2] - 2026-10-23
+
+### Fixed
+
+- Forestry and Foraging jobs could do nothing, logging a sorting error, because the yield of the plants being ranked was re-rolled during sorting.
+
+## [0.22.1] - 2026-10-21
+
+### Fixed
+
+- On RimWorld 1.7, the shaded backgrounds behind the sections of the manager tabs and the settings were the wrong size, leaving parts of the sections without a background.
+
+## [0.22.0] - 2026-10-21
+
+### Added
+
+- The Production job's Maintain stock mode has a quality range for recipes whose products have a quality. Only items within the range count toward the target, so e.g. a job can keep 10 knives of good quality or better in stock.
+
+### Fixed
+
+- Switching a Production job from Consume surplus back to Maintain stock logged a warning about an unsupported operator.
+- Loading a save where a Production job's bills, work tables or linked jobs no longer existed could make the manager window throw errors every frame and fail to show the job list.
+- After a Production job's bill was deleted or its workbench was destroyed, the job kept counting that bill's remaining items as expected and kept listing the workbench in the Production tab until the job next ran. Saving during that time also made loading the save log a warning about the missing bill.
+
+## [0.21.0] - 2026-10-21
+
+### Added
+
+- Integration with EndlessGrowth: the Production job's allowed skill range goes up to EndlessGrowth's maximum bill skill level, the same as vanilla's bill window does with it, and new Production jobs allow every level by default. As colonists reach higher skill levels and EndlessGrowth raises that maximum, jobs whose range was set to the maximum are raised along with it.
+
+### Fixed
+
+- Grouping the Production tab's recipe list by workbench caused a severe frame rate drop for as long as the list was shown.
+
+## [0.20.0] - 2026-10-20
+
+### Dependencies
+
+- ilyvion's Laboratory: v0.26.0
+
+> [!IMPORTANT]  
+> This release requires an update to ilyvion's Laboratory!
+
+### Added
+
+- The Livestock job's Training section can now limit training to a set number of animals. Animals that already have (or have finished) one of the training targets count toward the limit and keep their slot; once the limit is reached, no other animals are assigned training. When there's room, choose whether to pick the oldest or youngest animals first, and optionally prefer named animals and/or animals bonded to a colonist. You can also have the limit ignore animals nearing the end of their lifespan (at a configurable percentage of their life expectancy): they no longer take up a slot, so younger animals can be trained in their place, and their existing training is left alone.
+- The Foraging job's plant shortcuts now include Medicinal plants, Drug plants, Textile plants and Non-edible plants, so herbal medicine or cloth plants can be selected without ticking each one by hand. Plants that only yield animal feed or plant matter people can't eat, such as hay, hops, smokeleaf and psychoid, count as non-edible.
+- The Hunting job's animal shortcuts now include Insects, Non-flesh, Has meat and Has leather, as well as Venerated (animals venerated by at least one colonist, with Ideology).
+- The Mining job's building list now has one shortcut row per building category (Structure, Furniture, Production, Power, and so on) in addition to All.
+- The Mining job's mineral shortcuts now include Deep (minerals a deep drill can also find), Chunks (minerals that yield chunks) and Direct (minerals that yield their resource directly).
+- Shortcut rows can now be modifier-clicked: Ctrl+click allows only that row's options (turning everything else off), Shift+click also allows them and Alt+click stops allowing them, leaving everything else as it is. This makes combinations like 'everything except aggressive animals' quicker to set up. The row tooltips list the modifiers.
+- The Mining job's building list tooltips now show the expected deconstruction yield of each building, using 'stuff' for the part that depends on what the building is made of (e.g. '5x stuff').
+- The Production job's Consume surplus mode has a new 'Check each ingredient' option. When on, the threshold is checked against each of the recipe's ingredients separately and the job only runs when every one meets it, instead of checking the combined total.
+- Support for RimWorld 1.7.
+
+### Changed
+
+- Shortcut rows (All, Stone, Predators, and so on) in the Hunting, Foraging, Forestry, Mining and Production tabs now consistently have tooltips, including the All rows, the Forestry Mini, Full and Super rows and the Production ingredient category rows. A shortcut row that would not toggle anything, or that would toggle exactly the same options as the All row, is now always hidden.
+
+### Fixed
+
+- A manager job that had recorded no history yet could fail to load its history when the save was loaded.
+- Jobs that sort targets by distance from your base could throw an error on a map with no colonists and no home area.
+- Colonists could be stopped from working at a manager station by a powered AI manager on the map you were viewing, rather than the one on their own map.
+- Landing a gravship with a Power job could log an error when the job was replaced.
+- The Power job's producer, consumer and battery counts, and its history graph, could show as empty or throw an error for a short while after the job was created.
+- A job with a zero-length custom update interval could draw its update-interval clock in an invalid colour once it was due.
+- The Import button in the import jobs dialog could be enabled while no job was fully selected, importing nothing when clicked.
+- Dragging an Animal Genetics gene slider while all the other genes were weighted at zero could set the other genes to invalid values.
+- The error dialog shown when a job template could not be saved had a garbled message, and the failed save logged an extra error.
+- The Mining job could leave more deconstruct or haul designations in place than needed when it stopped removing mining designations part way through reducing them.
+- The Mining job's 'Allow mining' default in the Job Defaults tab was reset to on every time the game was loaded.
+- Loading a Livestock job default settings entry that was missing its saved values could cause an error.
+- Landing a gravship whose manager database held unreadable job data could throw an unhandled error and leave the data behind instead of logging it and carrying on.
+- The gravship launch warning about a missing manager database now only appears when there are jobs that the database would have taken along.
+- An error in one of the manager's map overlays (such as the stockpile hover highlight) could stop other overlays from drawing and repeat the same error every frame. It is now logged once.
+- The Hunting job's expected meat or leather from corpses skipped corpses of animals it wasn't hunting when 'unforbid all corpses' was off, and human corpses unless 'including human corpses' was checked, even when the threshold filter allowed their meat or leather. Which corpses get unforbidden no longer changes which corpses are counted.
+- The Hunting job counted the meat or leather of corpses it unforbade towards its target even when the threshold filter didn't allow it, for example human corpses when human meat isn't allowed, which could make it stop hunting too early. Such corpses are still unforbidden, but no longer count. The corpse tooltips now say that only what the threshold filter allows counts.
+- A Production job could fail and get suspended while setting its target or ingredients from linked jobs if one of those jobs had no recipe chosen yet.
+- The Livestock tab's milk fullness and wool progress columns treated animals that differed by less than one percentage point as equal, so sorting by them was inexact.
+- The Livestock tab's list of animals to add a job for was ordered by a comparison that depends on letter case and the system's language; it now ignores case.
+- The Power tab's detailed legend could draw bars with an invalid width when the largest value was zero, or a negative or overlong bar when a value fell outside the scale; bars are now kept between empty and full.
+- Shortcut toggles for an empty group of options, such as a Mining, Forestry or Hunting group with nothing in it, and the header toggles in the gravship job picker, showed as checked when there was nothing to check.
+- The Hunting, Foraging, Forestry and Mining jobs could log a 'double-add designation' error, or designate an animal that had died or a target that had left the map, when the target was designated or removed between the job planning its work and carrying it out. Such targets are now skipped.
+- The stockpile selector kept showing the old colour swatches when a stockpile was replaced by one of a different colour.
+- Adding a per-animal override in the Livestock job's Job Defaults tab showed 5 in every target count box and reset the copied counts to 5 as soon as the tab was drawn, instead of keeping the counts copied from the default settings.
+- The Mining job's 'Designate chunks on the map for hauling' setting now designates chunks for hauling as colonists mine them.
+- A newly created job could immediately trigger the 'jobs not updating' alert, as if it had been waiting since the game was started or loaded, before a manager had a chance to update it.
+- The Foraging, Forestry, Hunting and Mining jobs kept their designations on plants, trees, animals, minerals and buildings you had stopped allowing, and could count their yield toward the job's target, so the job might decide it had nothing to do. They now remove those designations the next time they run.
+
+## [0.19.1] - 2026-09-20
+
+### Fixed
+
+- The mod's settings could fail to load with an error for some players, caused by leftover invalid entries from migrating an old save's job default settings to the newer format.
+- The Power tab's production/consumption breakdown could show a building's count and wattage next to the wrong building's name, most noticeably after adding, removing, or reordering mods that add power-consuming or power-producing buildings.
+- In the Production tab's recipe list, a recipe usable at many workbenches could list more workbenches than its row had room for, spilling its text into the row below instead of growing the row to fit.
+- Saving the game after deleting manager jobs could log a warning about a manager job being referenced but not saved, caused by log entries still pointing at the deleted job.
+
+## [0.19.0] - 2026-09-14
+
+### Added
+
+- On a job that's been queued for a forced update and is waiting to run, the update-interval icon now shows a distinct '- ! -' indicator, with its own tooltip, instead of looking the same as a job that has never updated at all.
+- Production jobs can now reserve a minimum stock of a raw material that bills should never dip into, e.g. always leaving at least 500 steel available for other things besides production. Set a default amount for a resource in the Production manager's new settings tab, applying it to every job that consumes that resource; a job can also set its own reserve amount for a specific ingredient in its 'Reserved stock' section, overriding the default (or reserving stock of an ingredient that has no default at all).
+- The Production tab's recipe list can now be grouped by workbench with a new 'Group by workbench' button, making it easier to find a recipe in a long list. A recipe usable at more than one workbench is listed under each of them.
+- When the Overview tab's job list is grouped (by job type, status, or manual group), each group header now has its own suspend/resume, force update, and update interval buttons, letting you apply that action to every job in the group at once instead of one job at a time.
+- Manual groups on the Overview tab can now be renamed from a button on their group header, instead of only being nameable when first created.
+
+### Fixed
+
+- Force-updating a job (via the update-interval icon's right-click menu) that had been dormant for a long time immediately triggered a red 'Manager jobs are not updating' alert claiming it hadn't been updated in years, even though it was about to run right away.
+- The 'previous update hasn't finished yet' history warning didn't say which job it was about, and could get permanently stuck firing after loading a save, even with nothing actually wrong. The message now names the affected job, and loading a save no longer leaves it falsely believing an update is still in progress.
+- Opening the Overview tab drew every job's row every frame regardless of whether it was actually visible in the scrolled list, so a large number of jobs could tank your framerate just from having the tab open. Off-screen rows are no longer drawn.
+- Clicking outside of most of the mod's text boxes (target counts, livestock counts, reserved stock amounts, the export/template save name) didn't remove focus from them, unlike vanilla text boxes. They now lose focus when you click elsewhere, matching expected behavior.
+
+## [0.18.0] - 2026-09-04
+
+### Added
+
+- The Overview tab can now be searched and filtered: a search box at the top matches against a job's name and targets, and a row of job-type icons lets you hide job types you don't want to see. A new 'Group by' option organizes the list into collapsible sections by job type, by status (needing attention, active, or suspended), or by your own manual groups. Each job now has a small tag button that lets you assign it to a manual group of your choosing, or create a new one.
+- If Easy Upgrades is active, the basic manager desk can now be upgraded in place into the powered manager desk (and downgraded back again), instead of having to be deconstructed and rebuilt from scratch.
+
+### Changed
+
+- Default settings for new jobs (e.g. default target counts, culling, and threshold settings) have been moved out of each job's own settings tab and into a new, single 'Job Defaults' tab, right after the 'Shared' tab. Pick a job type from the list on the left to edit its defaults on the right, the same way you pick a job in a manager tab. This makes the settings window considerably less cluttered, since the Foraging, Forestry, Hunting, Mining, and Livestock settings tabs, which contained nothing but new-job defaults, no longer appear at all. Any settings previously configured carry over automatically to their new Job Defaults entries the first time you load the mod after updating.
+
+### Fixed
+
+- The Power manager job's 'Auto-suspend Power job on non-home maps' setting failed to suspend the job on any map a gravship had landed on, even a hostile quest/event site with no colony of yours on it, because RimWorld itself always reports such maps as a 'player home,' which the setting relied on. It now checks the map's actual ownership (and whether your grav engine is physically there) instead, so the job starts suspended and the 'need manager workspace or AI manager' alert stays quiet on maps like that.
+- The 'Advanced: Enable per-operation performance settings' section of the Performance settings tab showed raw, untranslated entries for some previously refactored operations, and included a handful of leftover entries for operations that no longer exist. Now every current operation now has a proper label, and the stale entries are gone.
+
+## [0.17.3] - 2026-08-29
+
+### Fixed
+
+- A Production job's managed bills were saved unconditionally, even though the underlying bill references only mean anything on the map they were created on. This baked the source map's real bill IDs into exported job templates and left a broken reference behind when a gravship carrying such a job took off or landed, crashing the Manager tab whenever it tried to draw that job's progress bar.
+
+## [0.17.2] - 2026-08-28
+
+### Fixed
+
+- The 'count everything on the map' option on a job's threshold could report fewer items than leaving it off, instead of only ever adding to the count. This happened for resource-type items such as steel, since enabling it switched to a stricter counting method that also excluded forbidden items, instead of adding unstored items on top of what was already in storage.
+- The same 'count everything on the map' option still undercounted for items whose hit points were never saved (e.g. some map-generated resource stacks), because they load with a placeholder hit-points value that produced a negative hit-points percentage and failed the threshold's hit-points filter even at its default, unrestricted setting.
+
+## [0.17.1] - 2026-08-26
+
+### Fixed
+
+- The Hunting job's 'Also unforbid corpses of disallowed animals' setting used to also unforbid human corpses, since it didn't check whether a corpse belonged to a colonist, raider, or other human first. It now leaves human corpses forbidden unless you also check the new 'including human corpses' checkbox that appears underneath it, which is unchecked by default.
+- Maps that don't yet have a proper world tile assigned, such as camp maps still being generated or loaded (reported alongside other mods that add camp-like maps), could fail to load with an out-of-range error, potentially corrupting the save. The Hunting job now treats such a map as having no wild animals instead of crashing.
+
+## [0.17.0] - 2026-08-06
+
+### Dependencies
+
+- ilyvion's Laboratory: v0.23
+
+> [!IMPORTANT]  
+> This release requires an update to ilyvion's Laboratory!
+
+### Added
+
+- The manager database facility now also links to Vanilla Gravship Expanded's gravjumper and gravhulk engines.
+- When a gravship carrying manager jobs of its own lands on a map that already has manager jobs configured, you're now asked which jobs to keep: the map's existing jobs, the gravship's jobs, both, or a job-by-job pick of your own choosing. A new 'Gravship settings' section in the mod settings lets you force a specific choice ('only keep local jobs', 'only keep gravship jobs', or 'always keep both') instead of being asked every time; when a forced choice is in effect, an in-game message tells you which jobs were kept as a reminder of why it's happening that way.
+
+### Fixed
+
+- Importing a Mining job could silently uncheck some of its allowed minerals or deconstructible buildings on import, even though they were correctly marked as allowed in the exported file — this mostly showed up with minerals that weren't currently present as unmined rock on the map you imported into, such as biome-restricted stone types. Importing a Mining job now always restores its full allowed list as saved.
+- A gravship landing on a map that already had its own manager jobs used to always merge both sets together, which could duplicate jobs (e.g. two mining jobs for the same resource) and trigger spurious history-update warnings in the log. See the 'Added' entry above for the new behavior.
+- Hovering over a mineral in the Mining tab's mineral list would crash every frame if the mineral's chunk had no 'butcher products', as happens with some modded minerals whose chunks instead have smelt products (e.g. Alpha Biomes' Ancient Metal returning steel chunks).
+- Toggling the 'lock to map' padlock on a Foraging or Hunting job's plant/animal list could let you allow entries in the trigger threshold that had no matching item in the threshold's own allow list, since the threshold's parent filter wasn't kept in sync with the lock state. The same padlocks on Foraging, Hunting, Forestry, and Mining jobs also now immediately refresh their plant/animal/mineral/building lists and threshold allow list when toggled, instead of only doing so on the next manual refresh.
+
 ## [0.16.0] - 2026-07-17
 
 ### Added
@@ -314,8 +753,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Dependencies
 
 - ilyvion's Laboratory: v0.13
-    > [!IMPORTANT]  
-    > This release requires an update to ilyvion's Laboratory!
+
+> [!IMPORTANT]  
+> This release requires an update to ilyvion's Laboratory!
 
 ### Added
 
@@ -402,8 +842,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Dependencies
 
 - ilyvion's Laboratory: v0.11
-    > [!IMPORTANT]  
-    > This release requires an update to ilyvion's Laboratory!
+
+> [!IMPORTANT]  
+> This release requires an update to ilyvion's Laboratory!
 
 ### Added
 
@@ -447,8 +888,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Dependencies
 
 - ilyvion's Laboratory: v0.6
-    > [!IMPORTANT]  
-    > This release requires an update to ilyvion's Laboratory!
+
+> [!IMPORTANT]  
+> This release requires an update to ilyvion's Laboratory!
 
 ### Added
 
@@ -573,7 +1015,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Various caches used game-specific values that would persist between saves/loads and even different games that led to various odd/hard to understand bugs. These caches have been made to be per-game instance instead.
 - Properly handle areas that are in use being deleted by setting them to null/unrestricted.
 
-[Unreleased]: https://github.com/ilyvion/colony-manager-redux/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/ilyvion/colony-manager-redux/compare/v0.29.0...HEAD
+[0.29.0]: https://github.com/ilyvion/colony-manager-redux/compare/v0.28.1..v0.29.0
+[0.28.1]: https://github.com/ilyvion/colony-manager-redux/compare/v0.28.0..v0.28.1
+[0.28.0]: https://github.com/ilyvion/colony-manager-redux/compare/v0.27.0..v0.28.0
+[0.27.0]: https://github.com/ilyvion/colony-manager-redux/compare/v0.26.1..v0.27.0
+[0.26.1]: https://github.com/ilyvion/colony-manager-redux/compare/v0.26.0..v0.26.1
+[0.26.0]: https://github.com/ilyvion/colony-manager-redux/compare/v0.25.0..v0.26.0
+[0.25.0]: https://github.com/ilyvion/colony-manager-redux/compare/v0.24.2..v0.25.0
+[0.24.2]: https://github.com/ilyvion/colony-manager-redux/compare/v0.24.1..v0.24.2
+[0.24.1]: https://github.com/ilyvion/colony-manager-redux/compare/v0.24.0..v0.24.1
+[0.24.0]: https://github.com/ilyvion/colony-manager-redux/compare/v0.23.0..v0.24.0
+[0.23.0]: https://github.com/ilyvion/colony-manager-redux/compare/v0.22.2..v0.23.0
+[0.22.2]: https://github.com/ilyvion/colony-manager-redux/compare/v0.22.1..v0.22.2
+[0.22.1]: https://github.com/ilyvion/colony-manager-redux/compare/v0.22.0..v0.22.1
+[0.22.0]: https://github.com/ilyvion/colony-manager-redux/compare/v0.21.0..v0.22.0
+[0.21.0]: https://github.com/ilyvion/colony-manager-redux/compare/v0.20.0..v0.21.0
+[0.20.0]: https://github.com/ilyvion/colony-manager-redux/compare/v0.19.1..v0.20.0
+[0.19.1]: https://github.com/ilyvion/colony-manager-redux/compare/v0.19.0..v0.19.1
+[0.19.0]: https://github.com/ilyvion/colony-manager-redux/compare/v0.18.0..v0.19.0
+[0.18.0]: https://github.com/ilyvion/colony-manager-redux/compare/v0.17.3..v0.18.0
+[0.17.3]: https://github.com/ilyvion/colony-manager-redux/compare/v0.17.2..v0.17.3
+[0.17.2]: https://github.com/ilyvion/colony-manager-redux/compare/v0.17.1..v0.17.2
+[0.17.1]: https://github.com/ilyvion/colony-manager-redux/compare/v0.17.0..v0.17.1
+[0.17.0]: https://github.com/ilyvion/colony-manager-redux/compare/v0.16.0..v0.17.0
 [0.16.0]: https://github.com/ilyvion/colony-manager-redux/compare/v0.15.0..v0.16.0
 [0.15.0]: https://github.com/ilyvion/colony-manager-redux/compare/v0.14.7..v0.15.0
 [0.14.7]: https://github.com/ilyvion/colony-manager-redux/compare/v0.14.6..v0.14.7

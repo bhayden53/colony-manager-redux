@@ -1,22 +1,24 @@
 // ManagerTab_Production.cs
 // Copyright (c) 2026 Alexander Krivács Schrøder
 
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using ilyvion.Laboratory.Extensions;
 using ilyvion.Laboratory.UI;
+using Verse.Sound;
 using static ColonyManagerRedux.Constants;
-using TabRecord = ilyvion.Laboratory.UI.TabRecord;
 
 namespace ColonyManagerRedux.Managers;
 
 [HotSwappable]
 internal sealed class ManagerTab_Production(Manager manager)
-    : ManagerTab<ManagerJob_Production, ManagerSettings_Production>(manager)
+    : ManagerTab<ManagerJob_Production>(manager)
 {
     private const string ProductionOptions = "Production.Options";
     private const string ProductionIngredients = "Production.Ingredients";
     private const float RecipeRowHeight = 42f;
     private const string TargetCountControlName = "ManagerTab_Production_TargetCount";
+    private const int QualityRangeControlId = 1_394_727_311;
 
     public ManagerJob_Production SelectedProductionJob => SelectedJob!;
 
@@ -24,10 +26,28 @@ internal sealed class ManagerTab_Production(Manager manager)
     protected override bool ShouldHaveNewJobButton => false;
 
     private readonly List<RecipeDef> _availableRecipes = [];
+    private HashSet<ThingDef> _builtWorkTableDefs = [];
     private readonly QuickSearchWidget _quickSearchWidget = new();
     private List<RecipeDef> _visibleRecipes = [];
     private readonly ScrollViewStatus _availableScrollViewStatus = new();
     private string _targetCountInput = "";
+    private bool _groupByWorkbench;
+    private readonly HashSet<ThingDef> _collapsedWorkbenchGroups = [];
+
+    // GroupRecipesByWorkbench is too expensive to run every GUI event (RecipeDef.AllRecipeUsers
+    // scans every ThingDef), so it's only rebuilt when _visibleRecipes or _builtWorkTableDefs
+    // change, both of which go through UpdateVisibleRecipes.
+    [AllowNull]
+    internal List<RecipeWorkbenchGroup> WorkbenchGroups
+    {
+        get => field ??= GroupRecipesByWorkbench(_visibleRecipes, _builtWorkTableDefs);
+        private set;
+    }
+
+    // A recipe's row height depends on how many lines its workbench list wraps onto, so it can
+    // only be measured by actually drawing it. Cache the last measured height per recipe the
+    // same way DoJobList's _jobRowHeights does.
+    private readonly Dictionary<RecipeDef, float> _recipeRowHeights = [];
 
     public override void PreOpen() => Refresh();
 
@@ -42,17 +62,19 @@ internal sealed class ManagerTab_Production(Manager manager)
         // separate ConsumeSurplus job turning excess cotton into dusters from the same recipe),
         // and bill ownership/reconciliation is fully job-scoped (see ManagerJob_Production's
         // _managedBills), so nothing here depends on recipes being claimed by at most one job.
-        var builtWorkTableDefs = Manager
-            .map.listerBuildings.allBuildingsColonist.OfType<Building_WorkTable>()
-            .Select(wt => wt.def)
-            .ToHashSet();
+        _builtWorkTableDefs =
+        [
+            .. Manager
+                .map.listerBuildings.allBuildingsColonist.OfType<Building_WorkTable>()
+                .Select(wt => wt.def),
+        ];
 
         _availableRecipes.Clear();
         _availableRecipes.AddRange(
             DefDatabase<RecipeDef>
                 .AllDefsListForReading.Where(r =>
                     RecipeProductResolvers.ResolverFor(r) != null
-                    && r.AllRecipeUsers.Any(builtWorkTableDefs.Contains)
+                    && r.AllRecipeUsers.Any(_builtWorkTableDefs.Contains)
                     // Same gate work tables themselves use (research/ideology/faction
                     // prerequisites) - a recipe that isn't actually addable as a bill yet
                     // shouldn't be offered here either.
@@ -71,61 +93,32 @@ internal sealed class ManagerTab_Production(Manager manager)
     {
         var productionJob = (ManagerJob_Production)job;
         var subLabel = base.GetSubLabel(job);
-        subLabel +=
-            $" | {$"ColonyManagerRedux.Production.Mode.{productionJob.Mode}".Translate()}"
-            + (
-                productionJob.Mode == ManagerJob_Production.ProductionMode.MaintainStock
-                    ? $" ({productionJob.TriggerThreshold.TargetCount})"
-                    : $" ({productionJob.TriggerThreshold.OpString} {productionJob.TriggerThreshold.TargetCount})"
-            );
-        return subLabel;
+        var trigger = productionJob.TriggerThreshold;
+        var target =
+            productionJob.Mode == ManagerJob_Production.ProductionMode.MaintainStock
+            || !trigger.HasThreshold
+                ? trigger.TargetCountLabel
+                : trigger.TargetLabel;
+        return $"{subLabel} | {LanguageData.Production.Mode.Of(productionJob.Mode)} ({target})";
     }
 
     protected override void PostSelect()
     {
         if (Selected != null)
         {
-            _currentTab = TabList[1].Tab;
+            Tabs.ShowJobList();
         }
     }
 
-    private Tab? _currentTab;
-    private List<TabRecord> TabList =>
-        field ??= [
-            new TabRecord(new AvailableTab(this), () => ref _currentTab!),
-            new TabRecord(new CurrentTab(base.DoJobList), () => ref _currentTab!),
-        ];
+    private AvailableAndJobListTabs Tabs => field ??= new(DrawAvailableRecipeList, base.DoJobList);
 
-    protected override void DoJobList(Rect rect)
+    /// <summary>Shows the job list, in place of the available recipes.</summary>
+    internal void ShowJobList() => Tabs.ShowJobList();
+
+    protected override void DoJobList(Rect rect) => Tabs.Draw(rect);
+
+    private void UpdateVisibleRecipes()
     {
-        rect.yMin += 31f;
-
-        _currentTab ??= TabList[0].Tab;
-
-        using (GUIScope.WidgetGroup(rect))
-        {
-            _currentTab.DoTabContents(rect.AtZero());
-        }
-
-        _ = TabDrawer.DrawTabs(rect, TabList);
-    }
-
-    private sealed class CurrentTab(Action<Rect> doJobList) : Tab
-    {
-        public override string Title => "ColonyManagerRedux.Thresholds.Current".Translate();
-
-        public override void DoTabContents(Rect inRect) => doJobList(inRect);
-    }
-
-    private sealed class AvailableTab(ManagerTab_Production managerTab) : Tab
-    {
-        public override string Title => "ColonyManagerRedux.Thresholds.Available".Translate();
-
-        public override void DoTabContents(Rect inRect) =>
-            managerTab.DrawAvailableRecipeList(inRect);
-    }
-
-    private void UpdateVisibleRecipes() =>
         _visibleRecipes = _quickSearchWidget.filter.Active
             ?
             [
@@ -134,18 +127,164 @@ internal sealed class ManagerTab_Production(Manager manager)
                 ),
             ]
             : _availableRecipes;
+        WorkbenchGroups = null;
+    }
+
+    // Bundles a workbench and the (possibly cross-listed, see GroupRecipesByWorkbench) recipes
+    // available at it. Kept generic-free and free of GUI/game-state dependencies so
+    // GroupRecipesByWorkbench can be unit tested directly.
+    internal readonly record struct RecipeWorkbenchGroup(
+        ThingDef Workbench,
+        List<RecipeDef> Recipes
+    );
+
+    // A recipe usable at multiple built workbench types (recipe.AllRecipeUsers) is listed under
+    // every one of them rather than just its first, so it's findable regardless of which
+    // workbench a player is thinking of.
+    internal static List<RecipeWorkbenchGroup> GroupRecipesByWorkbench(
+        List<RecipeDef> recipes,
+        HashSet<ThingDef> builtWorkTableDefs
+    ) =>
+        [
+            .. recipes
+                .SelectMany(recipe =>
+                    recipe
+                        .AllRecipeUsers.Where(builtWorkTableDefs.Contains)
+                        .Select(workbench => (Workbench: workbench, Recipe: recipe))
+                )
+                .GroupBy(pair => pair.Workbench)
+                .OrderBy(g => g.Key.LabelCap.ToString(), StringComparer.OrdinalIgnoreCase)
+                .Select(g => new RecipeWorkbenchGroup(g.Key, [.. g.Select(pair => pair.Recipe)])),
+        ];
+
+    private void DrawGroupByWorkbenchButton(Rect rect)
+    {
+        if (_groupByWorkbench)
+        {
+            Widgets.DrawHighlightSelected(rect);
+        }
+        Widgets.DrawHighlightIfMouseover(rect);
+        using (GUIScope.TextAnchor(TextAnchor.MiddleCenter))
+        {
+            Widgets.Label(rect, LanguageData.Production.GroupByWorkbench.Self);
+        }
+        TooltipHandler.TipRegion(rect, LanguageData.Production.GroupByWorkbench.Tip);
+
+        if (Widgets.ButtonInvisible(rect))
+        {
+            _groupByWorkbench = !_groupByWorkbench;
+        }
+    }
+
+    private void DrawWorkbenchGroupHeader(
+        ScrollViewScope scrollView,
+        ref Vector2 cur,
+        RecipeWorkbenchGroup group
+    )
+    {
+        var headerRect = new Rect(0f, cur.y, scrollView.ViewRect.width, ListEntryHeight);
+
+        if (!scrollView.CanCull(headerRect.height, headerRect.y))
+        {
+            var collapsed = _collapsedWorkbenchGroups.Contains(group.Workbench);
+
+            GUI.DrawTexture(headerRect, Resources.SlightlyDarkBackground);
+            Widgets.DrawHighlightIfMouseover(headerRect);
+
+            using (GUIScope.TextAnchor(TextAnchor.MiddleLeft))
+            {
+                Widgets.Label(
+                    headerRect.TrimLeft(Margin).TrimRight(Margin),
+                    (collapsed ? "▶ " : "▼ ")
+                        + group.Workbench.LabelCap
+                        + $" ({group.Recipes.Count})"
+                );
+            }
+
+            if (Widgets.ButtonInvisible(headerRect))
+            {
+                _ = collapsed
+                    ? _collapsedWorkbenchGroups.Remove(group.Workbench)
+                    : _collapsedWorkbenchGroups.Add(group.Workbench);
+            }
+        }
+
+        cur.y += headerRect.height;
+    }
+
+    // Kept generic-free and free of GUI/game-state dependencies so it can be unit tested
+    // directly, same as GroupRecipesByWorkbench above.
+    internal static string BuildRecipeRowLabel(RecipeDef recipe)
+    {
+        var workstations = recipe.AllRecipeUsers.Select(td => td.LabelCap.ToString()).ToCommaList();
+        return $"{recipe.LabelCap}\n<i>{workstations}</i>";
+    }
+
+    private void DrawRecipeRow(
+        ScrollViewScope scrollView,
+        RecipeDef recipe,
+        ref Vector2 cur,
+        int index
+    )
+    {
+        var row = CullingScrollList.DrawRow(
+            scrollView,
+            ref cur,
+            _recipeRowHeights,
+            recipe,
+            recipe,
+            (r, ref c, width) =>
+            {
+                var labelText = BuildRecipeRowLabel(r);
+                var labelWidth = width - (2 * Margin);
+                var labelHeight = Mathf.Max(
+                    RecipeRowHeight,
+                    Text.CalcHeight(labelText, labelWidth)
+                );
+                var labelRect = new Rect(c.x + Margin, c.y, labelWidth, labelHeight);
+                IlyvionWidgets.Label(labelRect, labelText, TextAnchor.MiddleLeft);
+                c.y += labelHeight;
+            }
+        );
+
+        if (row is { } drawnRow)
+        {
+            if (index % 2 == 0)
+            {
+                Widgets.DrawAltRect(drawnRow);
+            }
+            Widgets.DrawHighlightIfMouseover(drawnRow);
+
+            if (Widgets.ButtonInvisible(drawnRow))
+            {
+                var job = (ManagerJob_Production)MakeNewJob()!;
+                job.Recipe = recipe;
+                Selected = job;
+            }
+        }
+    }
 
     private void DrawAvailableRecipeList(Rect rect)
     {
         Widgets.DrawMenuSection(rect);
 
+        const float groupByButtonWidth = 160f;
+
         var searchRect = new Rect(
             Margin,
             Margin,
-            rect.width - (2 * Margin),
+            rect.width - (3 * Margin) - groupByButtonWidth,
             QuickSearchWidget.WidgetHeight
         );
         _quickSearchWidget.OnGUI(searchRect, UpdateVisibleRecipes);
+
+        var groupByRect = new Rect(
+            searchRect.xMax + Margin,
+            Margin,
+            groupByButtonWidth,
+            QuickSearchWidget.WidgetHeight
+        );
+        DrawGroupByWorkbenchButton(groupByRect);
 
         var listRect = new Rect(
             0f,
@@ -156,50 +295,36 @@ internal sealed class ManagerTab_Production(Manager manager)
 
         using var scrollView = GUIScope.ScrollView(listRect, _availableScrollViewStatus);
         var cur = Vector2.zero;
-        for (var i = 0; i < _visibleRecipes.Count; i++)
+
+        if (_groupByWorkbench)
         {
-            var recipe = _visibleRecipes[i];
-            var rowRect = new Rect(0f, cur.y, scrollView.ViewRect.width, RecipeRowHeight);
-
-            if (!scrollView.CanCull(rowRect.height, rowRect.y))
+            foreach (var group in WorkbenchGroups)
             {
-                if (i % 2 == 0)
+                DrawWorkbenchGroupHeader(scrollView, ref cur, group);
+                if (_collapsedWorkbenchGroups.Contains(group.Workbench))
                 {
-                    Widgets.DrawAltRect(rowRect);
-                }
-                Widgets.DrawHighlightIfMouseover(rowRect);
-
-                if (Widgets.ButtonInvisible(rowRect))
-                {
-                    var job = (ManagerJob_Production)MakeNewJob()!;
-                    job.Recipe = recipe;
-                    Selected = job;
+                    continue;
                 }
 
-                var workstations = recipe
-                    .AllRecipeUsers.Select(td => td.LabelCap.ToString())
-                    .ToCommaList();
-                var labelRect = new Rect(
-                    rowRect.x + Margin,
-                    rowRect.y,
-                    rowRect.width - (2 * Margin),
-                    rowRect.height
-                );
-                IlyvionWidgets.Label(
-                    labelRect,
-                    $"{recipe.LabelCap}\n<i>{workstations}</i>",
-                    TextAnchor.MiddleLeft
-                );
+                for (var i = 0; i < group.Recipes.Count; i++)
+                {
+                    DrawRecipeRow(scrollView, group.Recipes[i], ref cur, i);
+                }
             }
-
-            cur.y += RecipeRowHeight;
+        }
+        else
+        {
+            for (var i = 0; i < _visibleRecipes.Count; i++)
+            {
+                DrawRecipeRow(scrollView, _visibleRecipes[i], ref cur, i);
+            }
         }
 
         if (_visibleRecipes.Count == 0)
         {
             Widgets.Label(
                 new Rect(Margin, cur.y, scrollView.ViewRect.width - (2 * Margin), RecipeRowHeight),
-                "ColonyManagerRedux.Production.NoRecipesFound".Translate()
+                LanguageData.Production.NoRecipesFound
             );
             cur.y += RecipeRowHeight;
         }
@@ -245,7 +370,7 @@ internal sealed class ManagerTab_Production(Manager manager)
             ref position,
             width,
             DrawRecipeInfo,
-            "ColonyManagerRedux.Production.Recipe".Translate()
+            LanguageData.Production.Recipe
         );
         DrawSection(
             ProductionOptions,
@@ -253,7 +378,7 @@ internal sealed class ManagerTab_Production(Manager manager)
             ref position,
             width,
             DrawModeSelector,
-            "ColonyManagerRedux.Production.Mode".Translate()
+            LanguageData.Production.Mode.Self
         );
         DrawSection(
             ProductionOptions,
@@ -261,7 +386,7 @@ internal sealed class ManagerTab_Production(Manager manager)
             ref position,
             width,
             DrawThreshold,
-            "ColonyManagerRedux.Threshold".Translate()
+            LanguageData.Threshold.Self
         );
         // Only added when there's actually a link to show, avoiding an empty section otherwise.
         if (
@@ -276,7 +401,7 @@ internal sealed class ManagerTab_Production(Manager manager)
                 ref position,
                 width,
                 DrawLinkedJobs,
-                "ColonyManagerRedux.Production.LinkedJobs".Translate()
+                LanguageData.Production.LinkedJobs
             );
         }
         DrawSection(
@@ -285,7 +410,7 @@ internal sealed class ManagerTab_Production(Manager manager)
             ref position,
             width,
             DrawWorkbenchScope,
-            "ColonyManagerRedux.Production.WorkbenchScope".Translate()
+            LanguageData.Production.WorkbenchScope.Self
         );
         DrawSection(
             ProductionOptions,
@@ -293,7 +418,15 @@ internal sealed class ManagerTab_Production(Manager manager)
             ref position,
             width,
             DrawJobSettings,
-            "ColonyManagerRedux.Production.JobSettings".Translate()
+            LanguageData.Production.JobSettings
+        );
+        DrawSection(
+            ProductionOptions,
+            "ReservedStock",
+            ref position,
+            width,
+            DrawReservedStock,
+            LanguageData.Production.ReservedStock.Self
         );
         DrawSection(ProductionOptions, "Status", ref position, width, DrawStatus);
         Widgets_Section.EndSectionColumn(ProductionOptions, position);
@@ -310,36 +443,28 @@ internal sealed class ManagerTab_Production(Manager manager)
             ref ingredientsPosition,
             ingredientsWidth,
             DrawIngredientShortcuts,
-            "ColonyManagerRedux.Production.Ingredients".Translate()
+            LanguageData.Production.Ingredients
         );
-        DrawSection(
-            ProductionIngredients,
-            "IngredientsList",
-            ref ingredientsPosition,
-            ingredientsWidth,
-            DrawIngredientList
-        );
+        // DrawIngredientShortcuts draws a note in its place when there's nothing to choose.
+        if (HasIngredientChoices(SelectedProductionJob.Recipe!))
+        {
+            DrawSection(
+                ProductionIngredients,
+                "IngredientsList",
+                ref ingredientsPosition,
+                ingredientsWidth,
+                DrawIngredientList
+            );
+        }
         Widgets_Section.EndSectionColumn(ProductionIngredients, ingredientsPosition);
 
-        if (!SelectedProductionJob.IsManaged)
-        {
-            if (Widgets.ButtonText(buttonRect, "ColonyManagerRedux.Common.Manage".Translate()))
-            {
-                SelectedProductionJob.IsManaged = true;
-                Manager.JobTracker.Add(SelectedProductionJob);
-                Refresh();
-            }
-        }
-        else
-        {
-            if (Widgets.ButtonText(buttonRect, "ColonyManagerRedux.Common.Delete".Translate()))
-            {
-                Manager.JobTracker.Delete(SelectedProductionJob);
-                Selected = null;
-                _currentTab = TabList[0].Tab;
-                Refresh();
-            }
-        }
+        DrawManageDeleteButton(buttonRect);
+    }
+
+    protected override void PostDeleteSelectedJob()
+    {
+        Selected = null;
+        Tabs.ShowAvailable();
     }
 
     // Mirrors the level of detail vanilla's own Dialog_BillConfig shows for a recipe (icon,
@@ -435,10 +560,7 @@ internal sealed class ManagerTab_Production(Manager manager)
             {
                 var swapRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
                 if (
-                    Widgets.ButtonText(
-                        swapRect,
-                        "ColonyManagerRedux.Production.OtherRecipesAvailable".Translate()
-                    )
+                    Widgets.ButtonText(swapRect, LanguageData.Production.OtherRecipesAvailable.Self)
                 )
                 {
                     Find.WindowStack.Add(
@@ -447,7 +569,7 @@ internal sealed class ManagerTab_Production(Manager manager)
                 }
                 TooltipHandler.TipRegion(
                     swapRect,
-                    "ColonyManagerRedux.Production.OtherRecipesAvailable.Tip".Translate()
+                    LanguageData.Production.OtherRecipesAvailable.Tip
                 );
                 pos.y += ListEntryHeight;
             }
@@ -520,8 +642,7 @@ internal sealed class ManagerTab_Production(Manager manager)
     {
         var start = pos;
 
-        var modes = (ManagerJob_Production.ProductionMode[])
-            Enum.GetValues(typeof(ManagerJob_Production.ProductionMode));
+        var modes = Enum.GetValues<ManagerJob_Production.ProductionMode>();
         var cellWidth = width / modes.Length;
         var cellRect = new Rect(pos.x, pos.y, cellWidth, ListEntryHeight);
 
@@ -529,8 +650,8 @@ internal sealed class ManagerTab_Production(Manager manager)
         {
             Utilities.DrawToggle(
                 cellRect,
-                $"ColonyManagerRedux.Production.Mode.{mode}".Translate(),
-                $"ColonyManagerRedux.Production.Mode.{mode}.Tip".Translate(),
+                LanguageData.Production.Mode.Of(mode),
+                LanguageData.Production.Mode.Tip(mode),
                 job.Mode == mode,
                 () => job.Mode = mode,
                 () => { },
@@ -559,12 +680,26 @@ internal sealed class ManagerTab_Production(Manager manager)
         return pos.y - start.y;
     }
 
+    /// <summary>
+    /// The tooltip of <see cref="DrawThresholdReadOnly"/>'s label, which isn't clickable.
+    /// </summary>
+    internal static string ReadOnlyThresholdTooltip(Trigger_Threshold trigger) =>
+        trigger.WithCountFailureNote(
+            trigger.HasThreshold
+                ? LanguageData.Thresholds.ThresholdCountReadOnlyTooltip(
+                    trigger.CurrentCountLabel,
+                    trigger.TargetLabel
+                )
+                : LanguageData.Threshold.NoThreshold.Tip
+        );
+
     // MaintainStock mode auto-derives the trigger filter from the recipe (see
     // ConfigureThresholdTriggerFilter), so unlike the full DrawTriggerConfig widget used in
     // ConsumeSurplus mode, this doesn't expose the cog icon that would let a player override
     // that auto-derived filter directly, nor the now-irrelevant "allow any threshold" toggle —
     // only the parts that stay meaningful when trigger == output: the current/target readout,
-    // the target-count slider plus an exact-value text field, and the count-all-on-map toggle.
+    // the target-count slider plus an exact-value text field, and the no-threshold and
+    // count-all-on-map toggles.
     private void DrawThresholdReadOnly(ManagerJob_Production job, ref Vector2 pos, float width)
     {
         var trigger = job.TriggerThreshold;
@@ -592,11 +727,12 @@ internal sealed class ManagerTab_Production(Manager manager)
         // matching how Foraging/Mining/Forestry/Hunting surface expected yield in their own
         // custom labels.
         var label = trigger.StatusTooltip;
-        var tooltip = "ColonyManagerRedux.Thresholds.ThresholdCountTooltip".Translate(
-            trigger.GetCurrentCount(),
-            trigger.TargetLabel
+        IlyvionWidgets.Label(
+            labelRect,
+            label,
+            ReadOnlyThresholdTooltip(trigger),
+            TextAnchor.MiddleLeft
         );
-        IlyvionWidgets.Label(labelRect, label, tooltip, TextAnchor.MiddleLeft);
         pos.y += ListEntryHeight;
 
         // While AutoTargetFromLinks is on, the target is recomputed from linked jobs' demand
@@ -604,15 +740,19 @@ internal sealed class ManagerTab_Production(Manager manager)
         // text field are hidden rather than left editable-but-overwritten, since a player
         // typing a value only to see it silently reverted a moment later reads as broken, not
         // as "this field is computed."
-        if (job.AutoTargetFromLinks)
+        if (!trigger.HasThreshold)
+        {
+            // There is no target to show or edit.
+        }
+        else if (job.AutoTargetFromLinks)
         {
             var computedRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
             IlyvionWidgets.Label(
                 computedRect,
-                "ColonyManagerRedux.Production.AutoTargetFromLinks.ComputedTarget".Translate(
+                LanguageData.Production.AutoTargetFromLinks.ComputedTarget.Self(
                     trigger.TargetCount
                 ),
-                "ColonyManagerRedux.Production.AutoTargetFromLinks.ComputedTarget.Tip".Translate(),
+                LanguageData.Production.AutoTargetFromLinks.ComputedTarget.Tip,
                 TextAnchor.MiddleLeft
             );
             pos.y += ListEntryHeight;
@@ -646,9 +786,26 @@ internal sealed class ManagerTab_Production(Manager manager)
             {
                 GUI.color = new Color(1f, 0f, 0f);
             }
-            GUI.SetNextControlName(TargetCountControlName);
-            _targetCountInput = Widgets.TextField(targetCountFieldRect, _targetCountInput);
+            _targetCountInput = Widgets_TextField.TextField(
+                targetCountFieldRect,
+                _targetCountInput,
+                TargetCountControlName
+            );
             GUI.color = oldColor;
+        }
+
+        var hadThreshold = trigger.HasThreshold;
+        var noThreshold = !hadThreshold;
+        Utilities.DrawToggle(
+            ref pos,
+            width,
+            LanguageData.Threshold.NoThreshold.Self,
+            LanguageData.Threshold.NoThreshold.Tip,
+            ref noThreshold
+        );
+        if (noThreshold == hadThreshold)
+        {
+            trigger.Op = noThreshold ? Trigger_Threshold.Ops.NoThreshold : trigger.DefaultOp;
         }
 
         var countAllOnMapRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
@@ -656,12 +813,26 @@ internal sealed class ManagerTab_Production(Manager manager)
         var countAllOnMap = trigger.CountAllOnMap;
         Utilities.DrawToggle(
             countAllOnMapRect,
-            "ColonyManagerRedux.Threshold.CountAllOnMap".Translate(),
-            "ColonyManagerRedux.Threshold.CountAllOnMap.Tip".Translate(),
+            LanguageData.Threshold.CountAllOnMap.Self,
+            LanguageData.Threshold.CountAllOnMap.Tip,
             ref countAllOnMap,
             true
         );
         trigger.CountAllOnMap = countAllOnMap;
+        trigger.DrawCountInstalledBuildingsToggle(ref pos, width);
+
+        if (ManagerJob_Production.AnyHasQuality(trigger.ThresholdFilter.AllowedThingDefs))
+        {
+            var qualityRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
+            pos.y += ListEntryHeight;
+            var qualityRange = job.CountedQualityRange;
+            Widgets.QualityRange(qualityRect, QualityRangeControlId, ref qualityRange);
+            if (qualityRange != job.CountedQualityRange)
+            {
+                job.CountedQualityRange = qualityRange;
+            }
+            TooltipHandler.TipRegion(qualityRect, LanguageData.Production.QualityRange.Tip);
+        }
     }
 
     // Job linking: a dedicated section so both directions of a link (a producer's "who consumes
@@ -714,7 +885,7 @@ internal sealed class ManagerTab_Production(Manager manager)
                 pos,
                 width,
                 producer,
-                "ColonyManagerRedux.Production.LinkedRow.Supplies".Translate(summary),
+                LanguageData.Production.LinkedRow.Supplies(summary),
                 tooltip
             );
         }
@@ -722,23 +893,27 @@ internal sealed class ManagerTab_Production(Manager manager)
 
     // How many of this job's own product a linked producer should keep enough ingredient stock
     // to build from empty (ManagerJob_Production.LinkedDemandBufferCount) — clamped to
-    // [1, TargetCount] here purely for slider bounds; the field itself is clamped at read time
-    // instead (see that field's own doc comment), so this doesn't need to write back a clamped
-    // value on every frame.
+    // [1, TargetCount], or [1, MaxUpperThreshold] without a threshold, here purely for slider
+    // bounds; the field itself is clamped at read time instead (see that field's own doc
+    // comment), so this doesn't need to write back a clamped value on every frame.
     private static void DrawLinkedDemandBufferCount(
         ManagerJob_Production job,
         ref Vector2 pos,
         float width
     )
     {
-        var maxCount = Math.Max(1, job.TriggerThreshold.TargetCount);
+        var trigger = job.TriggerThreshold;
+        var maxCount = Math.Max(
+            1,
+            trigger.HasThreshold ? trigger.TargetCount : trigger.MaxUpperThreshold
+        );
         var bufferCount = Math.Min(Math.Max(1, job.LinkedDemandBufferCount), maxCount);
 
         var labelRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
         IlyvionWidgets.Label(
             labelRect,
-            "ColonyManagerRedux.Production.LinkedDemandBufferCount".Translate(bufferCount),
-            "ColonyManagerRedux.Production.LinkedDemandBufferCount.Tip".Translate(),
+            LanguageData.Production.LinkedDemandBufferCount.Self(bufferCount),
+            LanguageData.Production.LinkedDemandBufferCount.Tip,
             TextAnchor.MiddleLeft
         );
         pos.y += ListEntryHeight;
@@ -766,7 +941,7 @@ internal sealed class ManagerTab_Production(Manager manager)
         }
 
         var shown = names.Take(MaxLinkedIngredientNamesShown).ToCommaList();
-        var summary = "ColonyManagerRedux.Production.LinkedRow.SuppliesMore".Translate(
+        var summary = LanguageData.Production.LinkedRow.SuppliesMore(
             shown,
             names.Count - MaxLinkedIngredientNamesShown
         );
@@ -790,8 +965,8 @@ internal sealed class ManagerTab_Production(Manager manager)
         var toggleRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
         Utilities.DrawToggle(
             toggleRect,
-            "ColonyManagerRedux.Production.AutoTargetFromLinks".Translate(),
-            "ColonyManagerRedux.Production.AutoTargetFromLinks.Tip".Translate(),
+            LanguageData.Production.AutoTargetFromLinks.Self,
+            LanguageData.Production.AutoTargetFromLinks.Tip,
             ref job.AutoTargetFromLinks
         );
         pos.y += ListEntryHeight;
@@ -799,24 +974,23 @@ internal sealed class ManagerTab_Production(Manager manager)
         var restrictToggleRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
         Utilities.DrawToggle(
             restrictToggleRect,
-            "ColonyManagerRedux.Production.AutoRestrictIngredientsFromLinks".Translate(),
-            "ColonyManagerRedux.Production.AutoRestrictIngredientsFromLinks.Tip".Translate(),
+            LanguageData.Production.AutoRestrictIngredientsFromLinks.Self,
+            LanguageData.Production.AutoRestrictIngredientsFromLinks.Tip,
             ref job.AutoRestrictIngredientsFromLinks
         );
         pos.y += ListEntryHeight;
 
         if (job.AutoTargetFromLinks)
         {
-            var modes = (ManagerJob_Production.LinkedDemandAggregation[])
-                Enum.GetValues(typeof(ManagerJob_Production.LinkedDemandAggregation));
+            var modes = Enum.GetValues<ManagerJob_Production.LinkedDemandAggregation>();
             var cellWidth = width / modes.Length;
             var cellRect = new Rect(pos.x, pos.y, cellWidth, ListEntryHeight);
             foreach (var mode in modes)
             {
                 Utilities.DrawToggle(
                     cellRect,
-                    $"ColonyManagerRedux.Production.DemandAggregation.{mode}".Translate(),
-                    $"ColonyManagerRedux.Production.DemandAggregation.{mode}.Tip".Translate(),
+                    LanguageData.Production.DemandAggregation.Self(mode),
+                    LanguageData.Production.DemandAggregation.Tip(mode),
                     job.DemandAggregation == mode,
                     () => job.DemandAggregation = mode,
                     () => { },
@@ -834,10 +1008,7 @@ internal sealed class ManagerTab_Production(Manager manager)
                 pos,
                 width,
                 consumer,
-                "ColonyManagerRedux.Production.LinkedRow.SuppliesWithDemand".Translate(
-                    summary,
-                    demand
-                ),
+                LanguageData.Production.LinkedRow.SuppliesWithDemand(summary, demand),
                 tooltip
             );
         }
@@ -890,29 +1061,45 @@ internal sealed class ManagerTab_Production(Manager manager)
             Utilities.DrawToggle(
                 ref pos,
                 width,
-                "ColonyManagerRedux.SyncFilterAndAllowed".Translate(),
-                "ColonyManagerRedux.Production.SyncFilterAndAllowed.Tip".Translate(),
+                LanguageData.SyncFilterAndAllowed,
+                LanguageData.Production.SyncFilterAndAllowed.Tip,
                 ref job.SyncFilterAndAllowed
+            );
+            Utilities.DrawToggle(
+                ref pos,
+                width,
+                LanguageData.Production.ConsumeSurplusPerIngredient.Self,
+                LanguageData.Production.ConsumeSurplusPerIngredient.Tip,
+                ref job.ConsumeSurplusPerIngredient
             );
         }
 
-        var allIngredients = ManagerJob_Production.AllRecipeIngredientOptions(job.Recipe!).ToList();
+        var allIngredients = ManagerJob_Production
+            .OptionalRecipeIngredientOptions(job.Recipe!)
+            .ToList();
+
+        if (allIngredients.Count == 0)
+        {
+            var note = LanguageData.Production.NoIngredientChoices;
+            var noteHeight = Mathf.Max(ListEntryHeight, Text.CalcHeight(note, width));
+            Widgets.Label(new Rect(pos.x, pos.y, width, noteHeight), note);
+            pos.y += noteHeight;
+            return pos.y - start.y;
+        }
 
         void SetAllowed(ThingDef thingDef, bool allow)
         {
             job.SetIngredientAllowed(thingDef, allow);
         }
 
-        var shortcutRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
-        DrawShortcutToggle(
+        pos.y += DrawShortcutRows(
+            pos,
+            width,
             allIngredients,
             job.AllowedIngredients,
             SetAllowed,
-            shortcutRect,
-            "ColonyManagerRedux.Shortcuts.All",
-            null
+            []
         );
-        pos.y += ListEntryHeight;
 
         foreach (
             var category in ManagerJob_Production
@@ -920,15 +1107,17 @@ internal sealed class ManagerTab_Production(Manager manager)
                 .OrderBy(g => g.Key.LabelCap.Resolve(), StringComparer.OrdinalIgnoreCase)
         )
         {
-            shortcutRect.y = pos.y;
-            DrawShortcutToggle(
+            DrawShortcutRow(
+                ref pos.y,
+                pos.x,
+                width,
                 [.. category],
+                allIngredients,
                 job.AllowedIngredients,
                 SetAllowed,
-                shortcutRect,
-                category.Key.LabelCap
+                category.Key.LabelCap,
+                LanguageData.Production.IngredientCategory.Tip(category.Key.label)
             );
-            pos.y += ListEntryHeight;
         }
 
         return pos.y - start.y;
@@ -1006,7 +1195,7 @@ internal sealed class ManagerTab_Production(Manager manager)
             var linkedLocal = linked;
             opts.Add(
                 new FloatMenuOption(
-                    "ColonyManagerRedux.Production.Unlink".Translate(GetSubLabel(linkedLocal)),
+                    LanguageData.Production.Unlink(GetSubLabel(linkedLocal)),
                     () => job.LinkedProducers.Remove(linkedLocal)
                 )
             );
@@ -1020,9 +1209,7 @@ internal sealed class ManagerTab_Production(Manager manager)
             var producerLocal = producer;
             opts.Add(
                 new FloatMenuOption(
-                    "ColonyManagerRedux.Production.LinkToExisting".Translate(
-                        GetSubLabel(producerLocal)
-                    ),
+                    LanguageData.Production.LinkToExisting(GetSubLabel(producerLocal)),
                     () => job.LinkedProducers.Add(producerLocal)
                 )
             );
@@ -1036,7 +1223,7 @@ internal sealed class ManagerTab_Production(Manager manager)
             var recipeLocal = recipe;
             opts.Add(
                 new FloatMenuOption(
-                    "ColonyManagerRedux.Production.CreateLinkedJob".Translate(recipeLocal.LabelCap),
+                    LanguageData.Production.CreateLinkedJob(recipeLocal.LabelCap),
                     () => CreateLinkedProducerJob(job, recipeLocal)
                 )
             );
@@ -1093,10 +1280,7 @@ internal sealed class ManagerTab_Production(Manager manager)
                 && consumer.Recipe != null
                     ? ManagerJob_Production.ComputeIngredientDemand(
                         consumer.Recipe,
-                        ManagerJob_Production.EffectiveLinkedDemandBufferCount(
-                            consumer.LinkedDemandBufferCount,
-                            consumer.TriggerThreshold.TargetCount
-                        ),
+                        consumer.LinkedDemandCount,
                         covered
                     )
                     : 0;
@@ -1105,6 +1289,13 @@ internal sealed class ManagerTab_Production(Manager manager)
         return result;
     }
 
+    /// <summary>
+    /// Whether <paramref name="recipe"/> has any ingredient the player can allow or disallow,
+    /// i.e. any <see cref="ManagerJob_Production.OptionalRecipeIngredientOptions"/>.
+    /// </summary>
+    internal static bool HasIngredientChoices(RecipeDef recipe) =>
+        ManagerJob_Production.OptionalRecipeIngredientOptions(recipe).Any();
+
     private float DrawIngredientList(ManagerJob_Production job, Vector2 pos, float width)
     {
         var start = pos;
@@ -1112,7 +1303,7 @@ internal sealed class ManagerTab_Production(Manager manager)
         pos.y += Utilities.DrawToggleDefList(
             pos,
             width,
-            ManagerJob_Production.AllRecipeIngredientOptions(job.Recipe!),
+            ManagerJob_Production.OptionalRecipeIngredientOptions(job.Recipe!),
             job.AllowedIngredients.Contains,
             (thingDef, allow) => job.SetIngredientAllowed(thingDef, allow),
             thingDef => thingDef.LabelCap,
@@ -1131,14 +1322,14 @@ internal sealed class ManagerTab_Production(Manager manager)
     // Linking is job-level (see ManagerJob_Production.LinkedProducers): the icon reflects
     // whether *any* linked producer happens to cover this specific row, not a per-row link of
     // its own.
-    private void DrawIngredientLinkIcon(ManagerJob_Production job, Rect rowRect, ThingDef thingDef)
+    private float DrawIngredientLinkIcon(ManagerJob_Production job, Rect rowRect, ThingDef thingDef)
     {
         // Linking only makes sense once this job actually exists as a manageable job - an
         // unmanaged job (still being set up from the Available tab) has no stable identity for
         // another job's LinkedProducers to point at yet.
         if (!job.IsManaged)
         {
-            return;
+            return rowRect.xMax;
         }
 
         var coveringProducers = job
@@ -1150,7 +1341,7 @@ internal sealed class ManagerTab_Production(Manager manager)
         var linked = coveringProducers.Count > 0;
         if (!linked && ComputeIngredientSourceCandidates(thingDef).Count == 0)
         {
-            return;
+            return rowRect.xMax;
         }
 
         var iconRect = new Rect(
@@ -1164,16 +1355,18 @@ internal sealed class ManagerTab_Production(Manager manager)
         TooltipHandler.TipRegion(
             iconRect,
             linked
-                ? "ColonyManagerRedux.Production.IngredientLinked.Tip".Translate(
+                ? LanguageData.Production.IngredientLinked.Tip(
                     coveringProducers.Select(GetSubLabel).ToCommaList()
                 )
-                : "ColonyManagerRedux.Production.IngredientNotLinked.Tip".Translate()
+                : LanguageData.Production.IngredientNotLinked.Tip
         );
         Widgets.DrawHighlightIfMouseover(iconRect);
         if (Widgets.ButtonInvisible(iconRect))
         {
             Find.WindowStack.Add(new FloatMenu(BuildIngredientLinkOptions(job, thingDef)));
         }
+
+        return iconRect.xMin;
     }
 
     // Combines skill range, ingredient radius and store mode into a single section instead of
@@ -1193,20 +1386,182 @@ internal sealed class ManagerTab_Production(Manager manager)
         return pos.y - start.y;
     }
 
+    // Every ingredient this job could actually consume that also has a configured reserve
+    // (global default or job-level override) — the set worth showing an editable row for. An
+    // ingredient with neither can still be given a job-only reserve via DrawReservedStock's
+    // "Add reserved resource" button, at which point it starts showing up here too.
+    private static List<ThingDef> ComputeRelevantReservedIngredients(ManagerJob_Production job) =>
+        job.Recipe == null
+            ? []
+            :
+            [
+                .. ManagerJob_Production
+                    .AllRecipeIngredientOptions(job.Recipe)
+                    .Where(td =>
+                        job.ReservedStockOverrides.ContainsKey(td)
+                        || job.ManagerSettings.ReservedStock.ContainsKey(td)
+                    )
+                    .OrderBy(td => td.LabelCap.ToString(), StringComparer.OrdinalIgnoreCase),
+            ];
+
+    private readonly Dictionary<ThingDef, string> _reservedStockInputBuffers = [];
+
+    private float DrawReservedStock(ManagerJob_Production job, Vector2 pos, float width)
+    {
+        var start = pos;
+
+        foreach (var ingredientDef in ComputeRelevantReservedIngredients(job))
+        {
+            pos.y += DrawReservedStockRow(job, ingredientDef, pos, width);
+        }
+
+        var addRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
+        if (Widgets.ButtonText(addRect, LanguageData.Production.AddReservedStock))
+        {
+            Find.WindowStack.Add(new FloatMenu(BuildAddJobReservedStockOptions(job)));
+        }
+        pos.y += ListEntryHeight;
+
+        return pos.y - start.y;
+    }
+
+    // Lets a job reserve stock of one of its own ingredients even when that ingredient has no
+    // mod-wide default reserve set at all — only ingredients not already shown as a row (no
+    // override and no global default) are offered here.
+    private static List<FloatMenuOption> BuildAddJobReservedStockOptions(ManagerJob_Production job)
+    {
+        var opts = new List<FloatMenuOption>();
+        var relevant = ComputeRelevantReservedIngredients(job).ToHashSet();
+        foreach (
+            var ingredientDef in ManagerJob_Production
+                .AllRecipeIngredientOptions(job.Recipe!)
+                .Where(td => !relevant.Contains(td))
+                .OrderBy(td => td.LabelCap.ToString(), StringComparer.OrdinalIgnoreCase)
+        )
+        {
+            var ingredientDefLocal = ingredientDef;
+            opts.Add(
+                new FloatMenuOption(
+                    ingredientDefLocal.LabelCap,
+                    () => job.ReservedStockOverrides[ingredientDefLocal] = 0
+                )
+            );
+        }
+        return opts;
+    }
+
+    private float DrawReservedStockRow(
+        ManagerJob_Production job,
+        ThingDef ingredientDef,
+        Vector2 pos,
+        float width
+    )
+    {
+        var rowRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
+
+        var isOverridden = job.ReservedStockOverrides.ContainsKey(ingredientDef);
+        var resetRect = new Rect(
+            rowRect.xMax - ListEntryHeight,
+            rowRect.y,
+            ListEntryHeight,
+            ListEntryHeight
+        );
+        var fieldRect = new Rect(resetRect.xMin - 60f - Margin, rowRect.y, 60f, ListEntryHeight);
+        var iconRect = new Rect(rowRect.x, rowRect.y, ListEntryHeight, ListEntryHeight);
+        var labelRect = new Rect(
+            iconRect.xMax + Margin,
+            rowRect.y,
+            fieldRect.xMin - iconRect.xMax - (2 * Margin),
+            ListEntryHeight
+        );
+
+        Widgets.DefIcon(iconRect, ingredientDef);
+        IlyvionWidgets.Label(labelRect, ingredientDef.LabelCap, TextAnchor.MiddleLeft);
+
+        if (!_reservedStockInputBuffers.TryGetValue(ingredientDef, out var buffer))
+        {
+            buffer = job.GetEffectiveReservedStock(ingredientDef)
+                .ToString(CultureInfo.InvariantCulture);
+        }
+        var oldColor = GUI.color;
+        if (!isOverridden)
+        {
+            GUI.color = new Color(1f, 1f, 1f, 0.5f);
+        }
+        buffer = Widgets_TextField.TextField(
+            fieldRect,
+            buffer,
+            $"ReservedStockOverride_{job.GetUniqueLoadID()}_{ingredientDef.defName}"
+        );
+        GUI.color = oldColor;
+        var hasGlobalDefault = job.ManagerSettings.ReservedStock.ContainsKey(ingredientDef);
+        if (int.TryParse(buffer, out var parsed) && parsed >= 0)
+        {
+            // Only actually record an override once it differs from the global default (or one
+            // already exists) — otherwise the mere act of drawing this row (which seeds the
+            // buffer from the effective/global value) would silently create a no-op override on
+            // the very first frame, permanently hiding the "not yet overridden" grey styling. A
+            // row with no global default at all (added via "Add reserved resource") has nothing
+            // to compare against, so any parsed value is recorded as an override.
+            var globalDefault = job.ManagerSettings.ReservedStock.GetValueOrDefault(
+                ingredientDef,
+                0
+            );
+            if (isOverridden || !hasGlobalDefault || parsed != globalDefault)
+            {
+                job.ReservedStockOverrides[ingredientDef] = parsed;
+                isOverridden = true;
+            }
+        }
+        _reservedStockInputBuffers[ingredientDef] = buffer;
+
+        TooltipHandler.TipRegion(fieldRect, LanguageData.Production.ReservedStock.JobOverride.Tip);
+
+        if (isOverridden)
+        {
+            if (
+                Widgets.ButtonImage(
+                    resetRect,
+                    TexButton.Delete,
+                    Color.white,
+                    GenUI.SubtleMouseoverColor
+                )
+            )
+            {
+                _ = job.ReservedStockOverrides.Remove(ingredientDef);
+                _ = _reservedStockInputBuffers.Remove(ingredientDef);
+                SoundDefOf.Tick_Low.PlayOneShotOnCamera();
+            }
+            TooltipHandler.TipRegion(
+                resetRect,
+                (
+                    hasGlobalDefault
+                        ? LanguageData.Keys.Production.ReservedStock.ResetToGlobal
+                        : LanguageData.Keys.Production.ReservedStock.Remove
+                ).Translate()
+            );
+        }
+
+        return ListEntryHeight;
+    }
+
     private static float DrawSkillRange(ManagerJob_Production job, Vector2 pos, float width)
     {
         var start = pos;
         var workSkill = job.Recipe!.workSkill!;
 
         var labelRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
-        Widgets.Label(
-            labelRect,
-            "ColonyManagerRedux.Production.SkillRange.Label".Translate(workSkill.LabelCap)
-        );
+        Widgets.Label(labelRect, LanguageData.Production.SkillRange.Label(workSkill.LabelCap));
         pos.y += ListEntryHeight;
 
         var rangeRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
-        Widgets.IntRange(rangeRect, job.GetHashCode(), ref job.AllowedSkillRange, 0, 20);
+        Widgets.IntRange(
+            rangeRect,
+            job.GetHashCode(),
+            ref job.AllowedSkillRange,
+            0,
+            ManagerJob_Production.MaxAllowedSkillLevel()
+        );
         pos.y += ListEntryHeight;
 
         return pos.y - start.y;
@@ -1244,9 +1599,7 @@ internal sealed class ManagerTab_Production(Manager manager)
         var start = pos;
 
         var buttonRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
-        var groupLabel = job.StoreGroup != null ? SlotGroup.GetGroupLabel(job.StoreGroup) : "";
-        var label = string.Format(CultureInfo.InvariantCulture, job.StoreMode.LabelCap, groupLabel);
-        if (Widgets.ButtonText(buttonRect, label))
+        if (Widgets.ButtonText(buttonRect, job.StoreModeLabel))
         {
             Find.WindowStack.Add(new FloatMenu(BuildStoreModeOptions(job)));
         }
@@ -1439,18 +1792,16 @@ internal sealed class ManagerTab_Production(Manager manager)
     {
         var start = pos;
 
+        var liveManagedBills = job.LiveManagedBills.ToList();
         var headerRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
-        Widgets.Label(
-            headerRect,
-            "ColonyManagerRedux.Production.ManagedBillCount".Translate(job.ManagedBills.Count)
-        );
+        Widgets.Label(headerRect, LanguageData.Production.ManagedBillCount(liveManagedBills.Count));
         pos.y += ListEntryHeight;
 
         // AddManagedBill only ever puts one managed bill on a given work table's billStack
         // (see the job's own liveManagedBills.Find(b => b.billStack == workTable.billStack)
         // matching elsewhere in this class), so each managed bill maps to exactly one distinct
         // work table — no grouping/counting needed here.
-        foreach (var bill in job.ManagedBills)
+        foreach (var bill in liveManagedBills)
         {
             if (bill.billStack.billGiver is not Building_WorkTable workTable)
             {
@@ -1510,14 +1861,15 @@ internal sealed class ManagerTab_Production(Manager manager)
                     ref pos,
                     width,
                     ref job.WorkbenchArea,
+                    AreaPurpose.Colonists,
                     5,
                     job.Manager
                 );
                 Utilities.DrawToggle(
                     ref pos,
                     width,
-                    "ColonyManagerRedux.InvertArea".Translate(),
-                    "ColonyManagerRedux.InvertArea.Tip".Translate(),
+                    LanguageData.InvertArea.Self,
+                    LanguageData.InvertArea.Tip,
                     ref job.InvertWorkbenchArea
                 );
                 break;
@@ -1540,8 +1892,7 @@ internal sealed class ManagerTab_Production(Manager manager)
         float width
     )
     {
-        var modes = (ManagerJob_Production.WorkbenchAssignmentMode[])
-            Enum.GetValues(typeof(ManagerJob_Production.WorkbenchAssignmentMode));
+        var modes = Enum.GetValues<ManagerJob_Production.WorkbenchAssignmentMode>();
         var cellWidth = width / modes.Length;
         var cellRect = new Rect(pos.x, pos.y, cellWidth, ListEntryHeight);
 
@@ -1549,8 +1900,8 @@ internal sealed class ManagerTab_Production(Manager manager)
         {
             Utilities.DrawToggle(
                 cellRect,
-                $"ColonyManagerRedux.Production.WorkbenchScope.{mode}".Translate(),
-                $"ColonyManagerRedux.Production.WorkbenchScope.{mode}.Tip".Translate(),
+                LanguageData.Production.WorkbenchScope.Of(mode),
+                LanguageData.Production.WorkbenchScope.Tip(mode),
                 job.AssignmentMode == mode,
                 () => job.AssignmentMode = mode,
                 () => { },
@@ -1573,10 +1924,7 @@ internal sealed class ManagerTab_Production(Manager manager)
         if (workTables.Count == 0)
         {
             var emptyRect = new Rect(pos.x, pos.y, width, ListEntryHeight);
-            Widgets.Label(
-                emptyRect,
-                "ColonyManagerRedux.Production.WorkbenchScope.NoEligibleWorkbenches".Translate()
-            );
+            Widgets.Label(emptyRect, LanguageData.Production.WorkbenchScope.NoEligibleWorkbenches);
             return ListEntryHeight;
         }
 

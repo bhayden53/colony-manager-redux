@@ -3,21 +3,31 @@
         <UseLaboratory>true</UseLaboratory>
         <RootNamespace>ColonyManagerRedux.Tests</RootNamespace>
         <AssemblyName>ColonyManagerRedux.Tests</AssemblyName>
-        <!--
-            Output goes to its own load folder, which LoadFolders.xml only activates when
-            RimTest Redux is running; putting it in the main Assemblies folder makes RimWorld
-            always load it, which breaks startup when RimTestRedux.dll isn't around to resolve.
-        -->
-        <OutputPath>../../Tests/$(RimWorldVersion)/Assemblies</OutputPath>
+        <UseTestKit>true</UseTestKit>
     </PropertyGroup>
     <!--
-        Dev-only test assembly, built and run in-game via RimTest Redux (see
-        https://github.com/ilyvion/rimtest-redux). It's listed in ColonyManagerRedux.sln so it
-        always builds locally (default Configuration is Debug, see .vscode/build_config.sh),
-        but ColonyManagerRedux.sln deliberately omits a Release|Any CPU.Build.0 line for this
-        project's GUID, so a Release-configuration build (what CI/release always use, per
-        rimworld-utils' build_mod.yml) skips building it entirely; its output never lands in a
-        shipped release.
+        Without the DevTools reference (see below), this project has no Publicize items of its
+        own, so Krafs.Publicizer's generated IgnoresAccessChecksToAttribute merely shadows the
+        one already made public inside the referenced ColonyManagerRedux assembly; CS0436 is
+        harmless here.
+    -->
+    <PropertyGroup Condition="'$(RimWorldVersion)' != '1.6' And '$(RimWorldVersion)' != '1.7'">
+        <NoWarn>$(NoWarn);CS0436</NoWarn>
+    </PropertyGroup>
+    <!--
+        Dev-only test assembly, built and run in-game via DevTools. Its output is placed in
+        <version>/Assemblies next to the mod assembly, where DevTools discovers its [TestFixture]
+        classes.
+
+        It's listed in ColonyManagerRedux.sln so it always builds locally (default Configuration
+        is Debug, see .vscode/build_config.sh), but ColonyManagerRedux.sln deliberately omits a
+        Release|Any CPU.Build.0 line for this project's GUID, so a Release-configuration build
+        (what CI/release always use, per rimworld-utils' build_mod.yml) skips building it
+        entirely; its output never lands in a shipped release.
+
+        DevTools only supports RimWorld 1.6 and 1.7, so for any other RimWorldVersion this project
+        builds as an empty assembly: both the test sources and the DevTools reference are
+        excluded below. DevTools.dll is built into <version>/Assemblies.
     -->
     <ItemGroup>
         <ProjectReference Include="..\ColonyManagerRedux\ColonyManagerRedux.csproj">
@@ -28,17 +38,128 @@
             <CopyLocal>False</CopyLocal>
             <Private>false</Private>
         </ProjectReference>
-        <ProjectReference Include="..\ColonyManagerRedux.AnimalGenetics\ColonyManagerRedux.AnimalGenetics.csproj">
+    </ItemGroup>
+    <ItemGroup Condition="'$(RimWorldVersion)' == '1.6' Or '$(RimWorldVersion)' == '1.7'">
+        <Publicize Include="Assembly-CSharp:Verse.CrossRefHandler.loadedObjectDirectory" />
+        <Publicize Include="Assembly-CSharp:RimWorld.Pawn_WorkSettings.priorities" />
+        <Publicize Include="Assembly-CSharp:Verse.DefMap`2.values" />
+        <Publicize Include="ColonyManagerRedux:ColonyManagerRedux.Settings._coroutineTicksBetweenOperations" />
+        <Publicize Include="ColonyManagerRedux:ColonyManagerRedux.Settings._coroutineOperationsPerTick" />
+        <Publicize Include="ColonyManagerRedux:ColonyManagerRedux.Settings._managerDefaultSettings" />
+        <Publicize Include="ColonyManagerRedux:ColonyManagerRedux.Settings._managerSettings" />
+        <Publicize Include="ColonyManagerRedux:ColonyManagerRedux.ManagerDefaultSettings._compDefaultSettings" />
+        <Publicize Include="ColonyManagerRedux:ColonyManagerRedux.Settings._maxDesignationsPerJob" />
+        <Publicize Include="Assembly-CSharp:Verse.FogGrid.fogGrid" />
+        <Publicize Include="Assembly-CSharp:Verse.AreaManager.areas" />
+        <Publicize Include="Assembly-CSharp:Verse.PathFinderMapData.lastGatherTick" />
+        <Publicize Include="Assembly-CSharp:Verse.PathFinder.cachedTick" />
+        <Publicize Include="Assembly-CSharp:Verse.Messages.liveMessages" />
+        <Publicize Include="Assembly-CSharp:Verse.Prefs.data" />
+        <Publicize Include="Assembly-CSharp:Verse.ThingFilter.allowedDefs" />
+        <Publicize Include="Assembly-CSharp:Verse.Log.usedKeys" />
+        <Publicize Include="Assembly-CSharp:Verse.ThingDef.canOverlapZones" />
+        <Publicize Include="Assembly-CSharp:RimWorld.ResourceCounter.ResetResourceCounts" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Trading.PruneSuppression" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Forestry.PlanClearAreaDesignations" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Production.ExecuteJobDataCoroutine" />
+        <Publicize Include="Assembly-CSharp:RimWorld.CompFlickable.wantSwitchOn" />
+        <Publicize Include="Assembly-CSharp:RimWorld.Building_GravEngine.allConnectedSubstructure" />
+        <Publicize Include="Assembly-CSharp:RimWorld.Building_GravEngine.substructureDirty" />
+        <Publicize Include="Assembly-CSharp:RimWorld.Planet.Gravship.things" />
+        <Publicize Include="ColonyManagerRedux:ColonyManagerRedux.ManagerTab._truncateCache" />
+        <Publicize Include="ColonyManagerRedux:ColonyManagerRedux.Manager._tabs" />
+        <Publicize Include="Assembly-CSharp:RimWorld.Pawn_PlayerSettings.master" />
+        <Publicize Include="Assembly-CSharp:RimWorld.Pawn_TrainingTracker.SetWanted" />
+        <Publicize Include="Assembly-CSharp:RimWorld.PawnTable.dirty" />
+        <Publicize Include="Assembly-CSharp:RimWorld.PawnTable.CalculateHeaderHeight" />
+        <Publicize Include="Assembly-CSharp:Verse.RecipeDef.ingredientValueGetterClass" />
+        <Publicize Include="Assembly-CSharp:Verse.Game.currentMapIndex" />
+        <Publicize Include="Assembly-CSharp:RimWorld.ResearchManager.progress" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerTab_Overview.pawnOverviewTable" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerTab_Livestock.animalsTameTable" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerTab_Livestock.animalsWildTable" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerTab_Livestock.Tabs" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerTab_Production.Tabs" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Mining.WouldCollapseIfSupportDestroyed" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Mining.AddDesignation" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Mining.PlanReduceDesignations" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Mining.ExecuteReduceDesignations" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Mining.ExecuteAddDesignations" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Mining.ExecuteDrillFlicks" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Hunting.ExecuteAddDesignations" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Designating`3.ExecuteAddDesignationsCore" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Foraging.GetCurrentDesignatedCountCoroutine" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Forestry.GetCurrentDesignatedCountCoroutine" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Forestry.ExecuteAddDesignations" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Hunting.PlanUnforbidCorpses" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Hunting.GetMeatInCorpsesCoroutine" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Hunting.GetLeatherInCorpsesCoroutine" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Hunting.GetMeatInDesignationsCoroutine" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Hunting.GetLeatherInDesignationsCoroutine" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Mining._designations" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Mining.GetCountInChunksCoroutine" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Mining.GetCountInDesignationsCoroutine" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Mining.PlanHaulChunks" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Mining.PlanDeconstructBuildings" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Mining.PlanMineResources" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Mining.PlanDeepDrillUpdates" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Mining._cachedDeepDrills" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Livestock.PlanMaster" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Livestock.ExecuteCullingJobs" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Livestock.ExecuteAreaRestrictions" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Hunting.ExecuteReduceDesignations" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.PawnKindSettings._newCounts" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.PawnKindSettings._newMinimumCounts" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerDefaultSettings_Livestock.defaults" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerDefaultSettings_Livestock.overrides" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerDefaultSettings_Livestock._currentLivestockSettingsTab" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerDefaultSettings_Livestock.currentOverrideTab" />
+        <Publicize Include="Assembly-CSharp:RimWorld.PawnColumnWorker_WorkPriority.IsIncapableOfWholeWorkType" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.JobDriver_Trading.DoTrade" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.JobDriver_Trading.ApplyDesiredQuantities" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.JobDriver_Trading.TryCommitTrade" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.JobDriver_Trading.MakeNewToils" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.JobDriver_Trading.NegotiationTicks" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Power._traderBuildings" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Power._batteryBuildings" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Power._traders" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Power._batteries" />
+        <Publicize Include="ColonyManagerRedux:ColonyManagerRedux.ManagerJob._jobState" />
+        <Publicize Include="ColonyManagerRedux:ColonyManagerRedux.ManagerJob._jobCreatedTick" />
+        <Publicize Include="ColonyManagerRedux:ColonyManagerRedux.ManagerJob._lastActionTick" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Power.RefreshBuildingLists" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Power.RefreshCompLists" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Power._isRefreshingBuildingLists" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerJob_Power._isRefreshingCompLists" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerTab_ImportExport.DoExport" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerTab_ImportExport.DoImport" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerTab_ImportExport.SetMode" />
+        <Publicize Include="Assembly-CSharp:Verse.GenFilePaths.FolderUnderSaveData" />
+        <Publicize Include="Assembly-CSharp:Verse.Dialog_Confirm.onConfirm" />
+        <Publicize Include="ColonyManagerRedux:ColonyManagerRedux.JobDriver_ManagingAtManagingStation.phase" />
+        <Publicize Include="ColonyManagerRedux:ColonyManagerRedux.JobDriver_ManagingAtManagingStation.workDone" />
+        <Publicize Include="ColonyManagerRedux:ColonyManagerRedux.JobDriver_ManagingAtManagingStation.workNeeded" />
+        <Publicize Include="Assembly-CSharp:Verse.AI.JobDriver.toils" />
+        <Publicize Include="ColonyManagerRedux:ColonyManagerRedux.Settings.TabList" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerTab_Trading.TabList" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerTab_ImportExport._templateMode" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerTab_ImportExport._jobs" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.ManagerTab_ImportExport._selectedJobs" />
+        <Publicize Include="ColonyManagerRedux.Managers:ColonyManagerRedux.Managers.Dialog_ImportJobs.OnAccept" />
+        <ProjectReference
+            Include="$(ProjectDependenciesBasePath)\Third-Party\DevTools\DevTools\DevTools.csproj"
+            AdditionalProperties="RimWorldVersion=$(RimWorldVersion);OutDir=$(MSBuildThisFileDirectory)..\..\$(RimWorldVersion)\Assemblies\"
+        >
             <CopyLocal>False</CopyLocal>
             <Private>false</Private>
         </ProjectReference>
-        <ProjectReference Include="..\ColonyManagerRedux.AAAA\ColonyManagerRedux.AAAA.csproj">
+        <Reference Include="HarmonyMod">
+            <HintPath>$(RimWorldSteamWorkshopFolderPath)\2009463077\$(RimWorldVersion)\Assemblies\HarmonyMod.dll</HintPath>
             <CopyLocal>False</CopyLocal>
             <Private>false</Private>
-        </ProjectReference>
-        <ProjectReference Include="$(ProjectDependenciesBasePath)\RimTest\Source\RimTestRedux\RimTestRedux.csproj">
-            <CopyLocal>False</CopyLocal>
-            <Private>false</Private>
-        </ProjectReference>
+        </Reference>
+    </ItemGroup>
+    <ItemGroup Condition="'$(RimWorldVersion)' != '1.6' And '$(RimWorldVersion)' != '1.7'">
+        <Compile Remove="**/*.cs" />
     </ItemGroup>
 </Project>

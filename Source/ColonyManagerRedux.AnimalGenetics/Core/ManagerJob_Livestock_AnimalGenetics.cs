@@ -1,9 +1,10 @@
 // ManagerJob_Livestock_AnimalGenetics.cs
 // Copyright gregorycurrie
 // Copyright Mlie
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 using ColonyManagerRedux.Managers;
+using ilyvion.Laboratory.UI;
 
 namespace ColonyManagerRedux.AnimalGenetics.Core;
 
@@ -19,7 +20,12 @@ internal sealed class ManagerJob_Livestock_AnimalGenetics : ManagerJobComp
     private Func<AgeAndSex, IEnumerable<Pawn>, IEnumerable<Pawn>> OriginalCullingPawnSorter;
 #pragma warning restore CS8618
 
-    private static List<StatDef> AffectedStats =>
+    internal bool UseForTaming => _useForTaming;
+    internal bool UseForCulling => _useForCulling;
+
+    internal IReadOnlyDictionary<StatDef, float> GeneWeights => _values;
+
+    internal static List<StatDef> AffectedStats =>
 #if v1_5
         global::AnimalGenetics.Constants.affectedStats;
 #else
@@ -38,10 +44,60 @@ internal sealed class ManagerJob_Livestock_AnimalGenetics : ManagerJobComp
         OriginalCullingPawnSorter = livestockJob.CullingPawnSorter;
         livestockJob.CullingPawnSorter = CullingPawnSorter;
 
-        foreach (var gene in AffectedStats)
+        foreach (var (gene, weight) in InitialGeneWeights(AffectedStats))
         {
-            _values[gene] = 1.0f / AffectedStats.Count;
+            _values[gene] = weight;
         }
+    }
+
+    protected override void PostMake()
+    {
+        if (DefaultSettings is not ManagerJob_Livestock_AnimalGeneticsDefaultSettings defaults)
+        {
+            return;
+        }
+
+        _useForTaming = defaults.UseForTaming;
+        _useForCulling = defaults.UseForCulling;
+        _values = new(ReconcileGeneWeights(defaults.GeneWeights, AffectedStats));
+    }
+
+    /// <summary>Every gene weighted equally, summing to 1.</summary>
+    internal static Dictionary<TKey, float> InitialGeneWeights<TKey>(
+        IReadOnlyCollection<TKey> genes
+    )
+        where TKey : notnull => genes.ToDictionary(gene => gene, _ => 1.0f / genes.Count);
+
+    /// <summary>
+    /// The saved weights limited to <paramref name="genes"/>, with an equal-share weight for each
+    /// gene missing from the save, normalized to sum to 1; equal weights when nothing was saved.
+    /// The saved weights unchanged when they already cover exactly <paramref name="genes"/>.
+    /// </summary>
+    internal static Dictionary<TKey, float> ReconcileGeneWeights<TKey>(
+        Dictionary<TKey, float>? saved,
+        IReadOnlyCollection<TKey> genes
+    )
+        where TKey : notnull
+    {
+        if (saved is null || genes.Count == 0)
+        {
+            return InitialGeneWeights(genes);
+        }
+
+        if (saved.Count == genes.Count && genes.All(saved.ContainsKey))
+        {
+            return saved;
+        }
+
+        var equalShare = 1.0f / genes.Count;
+        var result = genes.ToDictionary(
+            gene => gene,
+            gene => saved.TryGetValue(gene, out var weight) ? weight : equalShare
+        );
+        var sum = result.Values.Sum();
+        return sum > 0f
+            ? result.ToDictionary(pair => pair.Key, pair => pair.Value / sum)
+            : InitialGeneWeights(genes);
     }
 
     protected override void PostExposeData()
@@ -49,6 +105,11 @@ internal sealed class ManagerJob_Livestock_AnimalGenetics : ManagerJobComp
         Scribe_Values.Look(ref _useForTaming, "useAnimalGeneticsForTaming");
         Scribe_Values.Look(ref _useForCulling, "useAnimalGeneticsForCulling");
         Scribe_Collections.Look(ref _values, "valuesAnimalGenetics", LookMode.Def);
+
+        if (Scribe.mode == LoadSaveMode.PostLoadInit)
+        {
+            _values = ReconcileGeneWeights(_values, AffectedStats);
+        }
     }
 
     protected override void PostRenderSection(
@@ -64,31 +125,56 @@ internal sealed class ManagerJob_Livestock_AnimalGenetics : ManagerJobComp
         )
         {
             Widgets_Section.Section(
+                this,
                 ref position,
                 width,
-                DrawAnimalGeneticsOverridesSection,
-                "ColonyManagerRedux.Livestock.AnimalGenetics.Use".Translate()
+                DrawOverrides,
+                LanguageData.Livestock.AnimalGenetics.Use,
+                HashCode.Combine(nameof(DrawOverrides), Parent.Def)
             );
             if (_useForTaming || _useForCulling)
             {
                 Widgets_Section.Section(
+                    this,
                     ref position,
                     width,
-                    DrawAnimalGeneticsGeneBiasSection,
-                    "ColonyManagerRedux.Livestock.AnimalGenetics.GeneBias".Translate()
+                    DrawGeneBias,
+                    LanguageData.Livestock.AnimalGenetics.GeneBias,
+                    HashCode.Combine(nameof(DrawGeneBias), Parent.Def)
                 );
             }
         }
     }
 
-    private float DrawAnimalGeneticsGeneBiasSection(Vector2 position, float width)
+    private static float DrawOverrides(
+        ManagerJob_Livestock_AnimalGenetics comp,
+        Vector2 position,
+        float width
+    ) => DrawOverrides(position, width, ref comp._useForTaming, ref comp._useForCulling);
+
+    private static float DrawGeneBias(
+        ManagerJob_Livestock_AnimalGenetics comp,
+        Vector2 position,
+        float width
+    ) => DrawGeneBias(position, width, ref comp._values);
+
+    /// <summary>
+    /// Draws a slider and percentage for each gene's weight, rebalancing the others on a change,
+    /// and a button that resets every weight to an equal share.
+    /// </summary>
+    /// <returns>The height used.</returns>
+    internal static float DrawGeneBias(
+        Vector2 position,
+        float width,
+        ref Dictionary<StatDef, float> values
+    )
     {
         var rect = new Rect(position, new Vector2(width, 1000));
 
         var listingStandard = new Listing_Standard();
         listingStandard.Begin(rect);
 
-        Text.Font = GameFont.Tiny;
+        using var _ = GUIScope.Font(GameFont.Tiny);
 
         foreach (var gene in AffectedStats)
         {
@@ -101,9 +187,19 @@ internal sealed class ManagerJob_Livestock_AnimalGenetics : ManagerJobComp
             var highlightRect = listingStandard.Label(label, -1f, (TipSignal?)description);
 #endif
 
-            highlightRect.height += DoGeneSlider(listingStandard, gene);
+            using (GUIScope.TextAnchor(TextAnchor.MiddleRight))
+            {
+                Widgets.Label(highlightRect, FormatGeneWeight(values[gene]));
+            }
+
+            highlightRect.height += DoGeneSlider(listingStandard, gene, ref values);
 
             Widgets.DrawHighlightIfMouseover(highlightRect);
+        }
+
+        if (listingStandard.ButtonText(LanguageData.Livestock.AnimalGenetics.ResetGeneBias))
+        {
+            values = InitialGeneWeights(AffectedStats);
         }
 
         listingStandard.End();
@@ -111,21 +207,28 @@ internal sealed class ManagerJob_Livestock_AnimalGenetics : ManagerJobComp
         return listingStandard.CurHeight;
     }
 
+    /// <summary>A gene weight as a percentage with at most one decimal.</summary>
+    internal static string FormatGeneWeight(float weight) => weight.ToStringPercent("0.#");
+
     private const float MinGeneValue = 0.0001f;
     private const float MaxGeneValue = 0.999f;
 
-    private float DoGeneSlider(Listing_Standard listingStandard, StatDef gene)
+    private static float DoGeneSlider(
+        Listing_Standard listingStandard,
+        StatDef gene,
+        ref Dictionary<StatDef, float> values
+    )
     {
         var startHeight = listingStandard.CurHeight;
 
-        var newValue = listingStandard.Slider(_values[gene], MinGeneValue, MaxGeneValue);
+        var newValue = listingStandard.Slider(values[gene], MinGeneValue, MaxGeneValue);
 
-        if (newValue == _values[gene])
+        if (newValue == values[gene])
         {
             return listingStandard.CurHeight - startHeight;
         }
 
-        _values = RebalanceAfterSliderChange(_values, gene, newValue, MinGeneValue, MaxGeneValue);
+        values = RebalanceAfterSliderChange(values, gene, newValue, MinGeneValue, MaxGeneValue);
 
         return listingStandard.CurHeight - startHeight;
     }
@@ -144,19 +247,20 @@ internal sealed class ManagerJob_Livestock_AnimalGenetics : ManagerJobComp
     {
         var result = new Dictionary<TKey, float>(values) { [changedKey] = newValue };
 
-        var otherKeys = result.Keys.Where(key => !key!.Equals(changedKey)).ToList();
+        var otherKeys = result.Keys.Where(key => !key.Equals(changedKey)).ToList();
+        var target = 1.0f - newValue;
         var others = otherKeys.Sum(key => result[key]);
-        var modifier = (1.0f - newValue) / others;
 
+        // When the other genes carry no weight to scale from, share the remainder evenly.
         foreach (var key in otherKeys)
         {
-            result[key] = Math.Min(Math.Max(modifier * result[key], min), max);
+            var scaled = others > 0f ? target / others * result[key] : target / otherKeys.Count;
+            result[key] = Math.Min(Math.Max(scaled, min), max);
         }
 
         var clampedOthersSum = otherKeys.Sum(key => result[key]);
         if (clampedOthersSum > 0f)
         {
-            var target = 1.0f - newValue;
             foreach (var key in otherKeys)
             {
                 result[key] = result[key] / clampedOthersSum * target;
@@ -166,45 +270,75 @@ internal sealed class ManagerJob_Livestock_AnimalGenetics : ManagerJobComp
         return result;
     }
 
-    private float DrawAnimalGeneticsOverridesSection(Vector2 pos, float width)
+    /// <summary>Draws the taming and culling override toggles.</summary>
+    /// <returns>The height used.</returns>
+    internal static float DrawOverrides(
+        Vector2 pos,
+        float width,
+        ref bool useForTaming,
+        ref bool useForCulling
+    )
     {
         var start = pos;
 
         Utilities.DrawToggle(
             ref pos,
             width,
-            "ColonyManagerRedux.Livestock.AnimalGenetics.OverrideTaming".Translate(),
-            "ColonyManagerRedux.Livestock.AnimalGenetics.OverrideTamingTip".Translate(),
-            ref _useForTaming
+            LanguageData.Livestock.AnimalGenetics.OverrideTaming,
+            LanguageData.Livestock.AnimalGenetics.OverrideTamingTip,
+            ref useForTaming
         );
         Utilities.DrawToggle(
             ref pos,
             width,
-            "ColonyManagerRedux.Livestock.AnimalGenetics.OverrideCulling".Translate(),
-            "ColonyManagerRedux.Livestock.AnimalGenetics.OverrideCullingTip".Translate(),
-            ref _useForCulling
+            LanguageData.Livestock.AnimalGenetics.OverrideCulling,
+            LanguageData.Livestock.AnimalGenetics.OverrideCullingTip,
+            ref useForCulling
         );
 
         return pos.y - start.y;
     }
 
     private IEnumerable<Pawn> CullingPawnSorter(AgeAndSex ageAndSex, IEnumerable<Pawn> pawns) =>
-        !_useForCulling
-            ? OriginalCullingPawnSorter(ageAndSex, pawns)
-            : pawns.OrderBy(CalculatePreferenceScore);
+        OrderForCulling(
+            _useForCulling,
+            pawns,
+            CalculatePreferenceScore,
+            () => OriginalCullingPawnSorter(ageAndSex, pawns)
+        );
 
-    private float TamingPawnSortScore(Pawn pawn, float distance)
-    {
-        if (!_useForTaming)
-        {
-            return OriginalTamingPawnSortScore(pawn, distance);
-        }
+    private float TamingPawnSortScore(Pawn pawn, float distance) =>
+        TamingSortScore(
+            _useForTaming,
+            () =>
+            {
+                var preferenceScore = CalculatePreferenceScore(pawn);
+                ColonyManagerReduxMod.Instance.LogDebug(() =>
+                    $"{pawn} preference score: {preferenceScore}"
+                );
+                return preferenceScore;
+            },
+            () => OriginalTamingPawnSortScore(pawn, distance)
+        );
 
-        var preferenceScore = CalculatePreferenceScore(pawn);
-        ColonyManagerReduxMod.Instance.LogDebug(pawn + " preference score: " + preferenceScore);
+    /// <summary>
+    /// Lowest preference score first, so the animals with the worst genes are culled first.
+    /// </summary>
+    internal static IEnumerable<T> OrderForCulling<T>(
+        bool useOverride,
+        IEnumerable<T> items,
+        Func<T, float> preferenceScore,
+        Func<IEnumerable<T>> original
+    ) => useOverride ? items.OrderBy(preferenceScore) : original();
 
-        return preferenceScore;
-    }
+    /// <summary>
+    /// The preference score itself, which sorts descending, so the best genes are tamed first.
+    /// </summary>
+    internal static float TamingSortScore(
+        bool useOverride,
+        Func<float> preferenceScore,
+        Func<float> original
+    ) => useOverride ? preferenceScore() : original();
 
     private float CalculatePreferenceScore(Pawn pawn) =>
         CalculatePreferenceScore(AffectedStats, _values, pawn, GetGene);

@@ -10,9 +10,13 @@
     <ColonyManagerRedux.Hunting.AllowTwistedMeat>Count twisted meat</ColonyManagerRedux.Hunting.AllowTwistedMeat>
     <ColonyManagerRedux.Hunting.AllowTwistedMeat.Tip>Should twisted meat be counted? \n\nNOTE: This is a shortcut for toggling twisted meat in the threshold filter. You can set more options in the threshold details.</ColonyManagerRedux.Hunting.AllowTwistedMeat.Tip>
     <ColonyManagerRedux.Hunting.UnforbidCorpses>Unforbid corpses</ColonyManagerRedux.Hunting.UnforbidCorpses>
-    <ColonyManagerRedux.Hunting.UnforbidCorpses.Tip>Automatically unforbid (fresh) corpses of animal types set to be hunted.</ColonyManagerRedux.Hunting.UnforbidCorpses.Tip>
+    <ColonyManagerRedux.Hunting.UnforbidCorpses.Tip>Automatically unforbid (fresh) corpses of animal types set to be hunted. Only meat or leather the threshold filter allows counts towards the target.</ColonyManagerRedux.Hunting.UnforbidCorpses.Tip>
     <ColonyManagerRedux.Hunting.UnforbidAllCorpses>Also unforbid corpses of disallowed animals</ColonyManagerRedux.Hunting.UnforbidAllCorpses>
     <ColonyManagerRedux.Hunting.UnforbidAllCorpses.Tip>Because corpses don't fight back, it can make sense to gather their corpses even if you disallow hunting those animals when they are alive.</ColonyManagerRedux.Hunting.UnforbidAllCorpses.Tip>
+    <ColonyManagerRedux.Hunting.UnforbidHumanCorpses>- including human corpses</ColonyManagerRedux.Hunting.UnforbidHumanCorpses>
+    <ColonyManagerRedux.Hunting.UnforbidHumanCorpses.Tip>Also unforbid the corpses of humans and other humanlike pawns, such as raiders or visitors. They are unforbidden even when their meat or leather isn't in the threshold filter, but then they don't count towards the target.</ColonyManagerRedux.Hunting.UnforbidHumanCorpses.Tip>
+    <ColonyManagerRedux.Hunting.UseKillForMe>Use Kill For Me</ColonyManagerRedux.Hunting.UseKillForMe>
+    <ColonyManagerRedux.Hunting.UseKillForMe.Tip>Mark this job's animals to be killed by your Kill For Me animal packs instead of marking them to be hunted by your colonists. Animals you've marked as 'Dont kill' are skipped.\n\nChanging this removes the marks this job has already placed. It places new ones the next time it's managed.</ColonyManagerRedux.Hunting.UseKillForMe.Tip>
     <ColonyManagerRedux.Hunting.Animals>Allowed animals</ColonyManagerRedux.Hunting.Animals>
     <ColonyManagerRedux.Hunting.TargetCount>Active if: {0} {3} (+{1}+{2} expected)</ColonyManagerRedux.Hunting.TargetCount>
     <ColonyManagerRedux.Hunting.TargetCountTooltip>{0} in storage\nJob is active if {3} in storage\n{1} expected from butchery\n{2} expected from current designations.</ColonyManagerRedux.Hunting.TargetCountTooltip>
@@ -22,13 +26,27 @@
     <ColonyManagerRedux.Hunting.HerdAnimals.Tip>Toggle all herd animals</ColonyManagerRedux.Hunting.HerdAnimals.Tip>
     <ColonyManagerRedux.Hunting.Exploding>Exploding</ColonyManagerRedux.Hunting.Exploding>
     <ColonyManagerRedux.Hunting.Exploding.Tip>Toggle all exploding animals</ColonyManagerRedux.Hunting.Exploding.Tip>
+    <ColonyManagerRedux.Hunting.Insects>Insects</ColonyManagerRedux.Hunting.Insects>
+    <ColonyManagerRedux.Hunting.Insects.Tip>Toggle all insects</ColonyManagerRedux.Hunting.Insects.Tip>
+    <ColonyManagerRedux.Hunting.HasMeat>Has meat</ColonyManagerRedux.Hunting.HasMeat>
+    <ColonyManagerRedux.Hunting.HasMeat.Tip>Toggle all animals that yield meat</ColonyManagerRedux.Hunting.HasMeat.Tip>
+    <ColonyManagerRedux.Hunting.HasLeather>Has leather</ColonyManagerRedux.Hunting.HasLeather>
+    <ColonyManagerRedux.Hunting.HasLeather.Tip>Toggle all animals that yield leather</ColonyManagerRedux.Hunting.HasLeather.Tip>
+    <ColonyManagerRedux.Hunting.NonFlesh>Non-flesh</ColonyManagerRedux.Hunting.NonFlesh>
+    <ColonyManagerRedux.Hunting.NonFlesh.Tip>Toggle all non-organic animals, such as mechanoids</ColonyManagerRedux.Hunting.NonFlesh.Tip>
+    <ColonyManagerRedux.Hunting.Venerated>Venerated</ColonyManagerRedux.Hunting.Venerated>
+    <ColonyManagerRedux.Hunting.Venerated.Tip>Toggle all animals venerated by at least one colonist</ColonyManagerRedux.Hunting.Venerated.Tip>
     <ColonyManagerRedux.Hunting.AreaRestriction>Restrict hunting to</ColonyManagerRedux.Hunting.AreaRestriction>
     <ColonyManagerRedux.Hunting.Aggressive>Aggressive</ColonyManagerRedux.Hunting.Aggressive>
     <ColonyManagerRedux.Hunting.Aggressive.Tip>Toggle all aggressive animals</ColonyManagerRedux.Hunting.Aggressive.Tip>
     <ColonyManagerRedux.Hunting.SyncFilterAndAllowed.Tip>Enabling this will try to synchronize the counted materials in the threshold filter with the animals allowed for hunting, and vice versa.</ColonyManagerRedux.Hunting.SyncFilterAndAllowed.Tip>
     <ColonyManagerRedux.Hunting.VeneratedAnimal.Tip>Animal is venerated by {0} of your colonists. Colonists who venerate an animal won't hunt it, will be upset if the animal is slaughtered, and upset if they eat the animal.</ColonyManagerRedux.Hunting.VeneratedAnimal.Tip>
+    <!-- params: {0}: resource -->
+    <ColonyManagerRedux.Hunting.NoTargetResource.Tip>Animal yields no {0}. Hunting it won't count toward the threshold.</ColonyManagerRedux.Hunting.NoTargetResource.Tip>
     <ColonyManagerRedux.Hunting.TargetResource>Target resource</ColonyManagerRedux.Hunting.TargetResource>
+    <!-- group: ColonyManagerRedux.Hunting.TargetResource.{resource: ManagerJob_Hunting.HuntingTargetResource} as Hunting.TargetResource.Of -->
     <ColonyManagerRedux.Hunting.TargetResource.Leather>Leather</ColonyManagerRedux.Hunting.TargetResource.Leather>
+    <!-- group: ColonyManagerRedux.Hunting.TargetResource.{resource: ManagerJob_Hunting.HuntingTargetResource}.Tip -->
     <ColonyManagerRedux.Hunting.TargetResource.Leather.Tip>Hunt animals primarily for their leather</ColonyManagerRedux.Hunting.TargetResource.Leather.Tip>
     <ColonyManagerRedux.Hunting.TargetResource.Meat>Meat</ColonyManagerRedux.Hunting.TargetResource.Meat>
     <ColonyManagerRedux.Hunting.TargetResource.Meat.Tip>Hunt animals primarily for their meat</ColonyManagerRedux.Hunting.TargetResource.Meat.Tip>

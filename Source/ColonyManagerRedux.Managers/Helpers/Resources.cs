@@ -1,5 +1,6 @@
 // Resources.cs
 // Copyright Karel Kroeze, 2020-2020
+// Copyright (c) 2025–2026 Alexander Krivács Schrøder
 
 namespace ColonyManagerRedux.Managers;
 
@@ -26,8 +27,12 @@ internal static class Resources
         ),
         Error = SolidColorMaterials.NewSolidColorTexture(ColorLibrary.LogError),
         Refresh = ContentFinder<Texture2D>.Get("UI/Icons/CMR_refresh"),
+        Stopwatch = ContentFinder<Texture2D>.Get("UI/Icons/CMR_stopwatch"),
         Warning = ContentFinder<Texture2D>.Get("UI/Icons/CMR_warning"),
         ClawIcon = ContentFinder<Texture2D>.Get("UI/Icons/CMR_claw"),
+        Tag = ContentFinder<Texture2D>.Get("UI/Icons/CMR_Tag"),
+        EyeOpen = ContentFinder<Texture2D>.Get("UI/Icons/CMR_EyeOpen"),
+        EyeClosed = ContentFinder<Texture2D>.Get("UI/Icons/CMR_EyeClosed"),
         // livestock header icons
         StageC = ContentFinder<Texture2D>.Get("UI/Icons/CMR_stage-3"),
         StageB = ContentFinder<Texture2D>.Get("UI/Icons/CMR_stage-2"),
@@ -40,6 +45,7 @@ internal static class Resources
         Slaughter = ContentFinder<Texture2D>.Get("UI/Icons/Animal/Slaughter"),
         ReleaseToTheWild = ContentFinder<Texture2D>.Get("UI/Designators/ReleaseToTheWild"),
         Sterile = ContentFinder<Texture2D>.Get("UI/Icons/Animal/Sterile"),
+        Trade = ContentFinder<Texture2D>.Get("UI/Icons/CMR_Trading"),
         Venerated = ContentFinder<Texture2D>.Get("UI/Icons/CMR_venerated"),
         PadlockClosed = ContentFinder<Texture2D>.Get("UI/Icons/CMR_padlock_closed"),
         PadlockOpen = ContentFinder<Texture2D>.Get("UI/Icons/CMR_padlock_open"),

@@ -1,4 +1,7 @@
-﻿using ColonyManagerRedux.AAAA.Core;
+﻿// AAAA_Patches.cs
+// Copyright (c) 2025 Alexander Krivács Schrøder
+
+using ColonyManagerRedux.AAAA.Core;
 using seekiworks_AllowedAreaAutomaticAdapter;
 
 namespace ColonyManagerRedux.AAAA.Patches;
@@ -9,7 +12,7 @@ internal static class AAAA_Patches
     static AAAA_Patches()
     {
         var harmony = new Harmony($"{ColonyManagerReduxMod.PackageId}.AAAA");
-        harmony.PatchAll(Assembly.GetExecutingAssembly());
+        ModIntegrations.AAAA.PatchAll(harmony, Assembly.GetExecutingAssembly());
     }
 }
 
@@ -18,7 +21,9 @@ internal static class AllowedAreaAutomaticAdapter_Watcher_AllowedAreaChangeDange
 {
     internal static void Postfix(Map map)
     {
-        ColonyManagerReduxMod.Instance.LogVerboseMessage($"AAAA entering danger mode for {map}");
+        ColonyManagerReduxMod.Instance.LogVerboseMessage(() =>
+            $"AAAA entering danger mode for {map}"
+        );
 
         foreach (var job in Manager.For(map).JobTracker.Jobs)
         {
@@ -35,7 +40,9 @@ internal static class AllowedAreaAutomaticAdapter_Watcher_AllowedAreaChangeNorma
 {
     internal static void Postfix(Map map)
     {
-        ColonyManagerReduxMod.Instance.LogVerboseMessage($"AAAA entering normal mode for {map}");
+        ColonyManagerReduxMod.Instance.LogVerboseMessage(() =>
+            $"AAAA entering normal mode for {map}"
+        );
 
         foreach (var job in Manager.For(map).JobTracker.Jobs)
         {

@@ -27,54 +27,63 @@ internal static class RimWorld_GravshipUtility_PreLaunchConfirmation
     {
         var hasManagerDatabase = gravEngine.ManagerDatabase() != null;
         var manager = Manager.For(gravEngine.Map);
-        if (hasManagerDatabase || manager.JobTracker.JobList.Count <= 0)
+        if (!ShouldWarn(hasManagerDatabase, LeftBehindJobCount(manager.JobTracker.JobList)))
         {
             return text;
         }
         text +=
             "\n\n"
             + ("GravEngineWarning".Translate() + ": ").Colorize(ColorLibrary.RedReadable)
-            + "ColonyManagerRedux.Misc.NoManagerDatabaseOnShip".Translate().Resolve();
+            + LanguageData.Misc.NoManagerDatabaseOnShip.Resolve();
         return text;
     }
+
+    /// <summary>
+    /// Whether launching should warn that the ship would leave its jobs behind: it has no manager
+    /// database, yet the map has jobs that would have travelled with one.
+    /// </summary>
+    internal static bool ShouldWarn(bool hasManagerDatabase, int transferableJobCount) =>
+        !hasManagerDatabase && transferableJobCount > 0;
+
+    /// <summary>
+    /// The number of <paramref name="jobs"/> that a manager database would carry and whose loss
+    /// is worth a warning; unused auto-created jobs don't count.
+    /// </summary>
+    internal static int LeftBehindJobCount(IEnumerable<ManagerJob> jobs) =>
+        jobs.Count(job => job.IsTransferable && !job.IsUnusedAutoCreatedJob);
 
     internal static IEnumerable<CodeInstruction> Transpiler(
         IEnumerable<CodeInstruction> instructions,
         ILGenerator generator
-    )
-    {
-        var original = instructions.ToList();
+    ) =>
+        TranspilerUtility.PatchOrOriginal(
+            instructions,
+            "patch GravshipUtility.PreLaunchConfirmation",
+            ColonyManagerReduxMod.Instance.LogError,
+            codeMatcher =>
+            {
+                _ = codeMatcher.End();
 
-        var codeMatcher = new CodeMatcher(original, generator);
+                _ = codeMatcher.ExpectBackwards(
+                    i =>
+                        i.opcode == OpCodes.Call
+                        && i.operand is MethodInfo m
+                        && m == Find_WindowStack_MethodInfo,
+                    "call to Find.WindowStack"
+                );
+                _ = codeMatcher.Advance(1);
 
-        _ = codeMatcher.End();
-
-        _ = codeMatcher.SearchBackwards(i =>
-            i.opcode == OpCodes.Call
-            && i.operand is MethodInfo m
-            && m == Find_WindowStack_MethodInfo
+                // Insert
+                //   text = AddColonyManagerReduxLaunchConfirmationText(text);
+                // directly before
+                _ = codeMatcher.Insert(
+                    new(OpCodes.Ldloc_0),
+                    new(OpCodes.Ldarg_0),
+                    new(OpCodes.Call, _methodAddColonyManagerReduxLaunchConfirmationText),
+                    new(OpCodes.Stloc_0)
+                );
+            },
+            generator
         );
-        if (!codeMatcher.IsValid)
-        {
-            ColonyManagerReduxMod.Instance.LogError(
-                "Could not patch GravshipUtility.PreLaunchConfirmation, "
-                    + "IL does not match expectations: call to Find.WindowStack not found."
-            );
-            return original;
-        }
-        _ = codeMatcher.Advance(1);
-
-        // Insert
-        //   text = AddColonyManagerReduxLaunchConfirmationText(text);
-        // directly before
-        _ = codeMatcher.Insert(
-            new(OpCodes.Ldloc_0),
-            new(OpCodes.Ldarg_0),
-            new(OpCodes.Call, _methodAddColonyManagerReduxLaunchConfirmationText),
-            new(OpCodes.Stloc_0)
-        );
-
-        return codeMatcher.Instructions();
-    }
 }
 #endif // v1_6

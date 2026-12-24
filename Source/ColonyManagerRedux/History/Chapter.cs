@@ -1,6 +1,6 @@
 // Chapter.cs
 // Copyright Karel Kroeze, 2020-2020
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 using ilyvion.Laboratory.Collections;
 using ilyvion.Laboratory.UI;
@@ -121,15 +121,13 @@ public partial class History
                     period.ToString().UncapitalizeFirst() + "Targets"
                 );
 
-#if DEBUG_SCRIBE
-                Log.Message(
-                    Scribe.mode + " for " + label + ", daycount: " + pages[Period.Day].Count
-                );
-#endif
-
                 counts[(int)period] = count;
                 targets[(int)period] = target;
             }
+
+            ColonyManagerReduxMod.Instance.LogVerboseMessage(() =>
+                $"{Scribe.mode} for history chapter {label}, day count: {counts[(int)Period.Day].Size}"
+            );
         }
 
         // Resets this chapter's stored data back to its just-created state, without touching
@@ -193,13 +191,13 @@ public partial class History
             var pageTarget = targets[(int)period];
             return positive
                 ? page.Append(showTargets ? pageTarget.Max(p => p.target) : 0).Max()
-                : Math.Abs(page.Min());
+                : Utilities.SafeAbs(page.Min());
         }
 
         public int[] ValuesFor(Period period, int sign = 1)
         {
             var page = counts[(int)period];
-            return [.. page.Select(v => v * sign)];
+            return [.. page.Select(v => Utilities.ApplySign(v, sign))];
         }
 
         public int[]? TargetsFor(Period period, int sign = 1)
@@ -222,7 +220,7 @@ public partial class History
                     currentPage++;
                     (_, target) = pageTarget[currentPage];
                 }
-                output[i] = target * sign;
+                output[i] = Utilities.ApplySign(target, sign);
             }
             return output;
         }

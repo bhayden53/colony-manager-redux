@@ -1,0 +1,17 @@
+<TestPlan>
+    <name>AAAA</name>
+    <jobs>
+        <li>
+            <name>AAAA integration</name>
+            <commandLineArgs>--test --where "class == AAAAManagerJobCompTests || class == AAAAManagerJobCompSceneTests || class == CompProperties_AAAAManagerJobTests || class == AAAADefaultSettingsSceneTests || class == HarmonyPatchClassTests || class == AAAAIntegrationStatusTests || class == AAAAUiSmokeSceneTests"</commandLineArgs>
+            <loadWithMods>
+                <li>brrainz.harmony</li>
+                <li>ludeon.rimworld</li>
+                <li>ilyvion.laboratory</li>
+                <li>seekiworksmod.no17</li>
+                <li>ilyvion.colonymanagerredux</li>
+            </loadWithMods>
+            <timeOut>600</timeOut>
+        </li>
+    </jobs>
+</TestPlan>

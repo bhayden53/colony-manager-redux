@@ -1,5 +1,5 @@
 // ManagerLog.cs
-// Copyright (c) 2024 Alexander Krivács Schrøder
+// Copyright (c) 2024–2026 Alexander Krivács Schrøder
 
 using System.Diagnostics.CodeAnalysis;
 
@@ -44,7 +44,7 @@ public class ManagerLog : IExposable
         {
             if (!_workDone && _details.Count == 0)
             {
-                yield return new LogDetails("ColonyManagerRedux.Logs.NoWorkDone".Translate());
+                yield return new LogDetails(LanguageData.Logs.NoWorkDone);
             }
             foreach (var detail in _details)
             {
@@ -109,6 +109,18 @@ public class ManagerLog : IExposable
     /// <returns>True if this log is for the given job; otherwise, false.</returns>
     public bool IsForJob(ManagerJob job) => _originatingJob == job;
 
+    /// <summary>
+    /// Releases this log entry's reference to the specified job, if it is the originating job.
+    /// </summary>
+    /// <param name="job">The job to forget.</param>
+    public void ForgetJob(ManagerJob job)
+    {
+        if (_originatingJob == job)
+        {
+            _originatingJob = null;
+        }
+    }
+
 #pragma warning disable CS8618 // Only for scribing
     /// <summary>
     /// Default constructor for scribing only.
@@ -123,10 +135,7 @@ public class ManagerLog : IExposable
     /// <param name="originatingJob">The originating manager job.</param>
     public ManagerLog(ManagerJob originatingJob)
     {
-        if (originatingJob == null)
-        {
-            throw new ArgumentNullException(nameof(originatingJob));
-        }
+        ArgumentNullException.ThrowIfNull(originatingJob);
 
         _originatingDef = originatingJob.Def;
         _originatingJob = originatingJob;
@@ -138,6 +147,11 @@ public class ManagerLog : IExposable
     /// <inheritdoc/>
     public void ExposeData()
     {
+        if (Scribe.mode == LoadSaveMode.Saving && _originatingJob != null && !HasJob)
+        {
+            _originatingJob = null;
+        }
+
         Scribe_Defs.Look(ref _originatingDef, "originatingDef");
         Scribe_References.Look(ref _originatingJob, "originatingJob");
         Scribe_Values.Look(ref _label, "label");
@@ -198,12 +212,10 @@ public sealed class LogDetails : IExposable
         set => _text = value;
     }
 
-    private List<LocalTargetInfo> _targets;
-
     /// <summary>
     /// Gets the list of associated targets for this log detail entry.
     /// </summary>
-    public List<LocalTargetInfo> Targets => _targets;
+    public List<LocalTargetInfo> Targets { get; private set; }
 
     /// <summary>
     /// Creates a new log detail entry with the specified text and targets.
@@ -213,7 +225,7 @@ public sealed class LogDetails : IExposable
     public LogDetails(string detailText, IEnumerable<LocalTargetInfo> targets)
     {
         Text = detailText;
-        _targets = [.. targets.Where(t => t.IsValid && t != LocalTargetInfo.Invalid)];
+        Targets = [.. targets.Where(t => t.IsValid && t != LocalTargetInfo.Invalid)];
     }
 
     /// <summary>
@@ -236,6 +248,21 @@ public sealed class LogDetails : IExposable
     public void ExposeData()
     {
         Scribe_Values.Look(ref _text!, "text");
-        Scribe_Collections.Look(ref _targets, "targets", LookMode.LocalTargetInfo);
+        var targets =
+            Scribe.mode == LoadSaveMode.Saving ? [.. Targets.Select(SavedTarget)] : Targets;
+        Scribe_Collections.Look(ref targets, "targets", LookMode.LocalTargetInfo);
+        if (Scribe.mode != LoadSaveMode.Saving)
+        {
+            Targets = targets;
+        }
     }
+
+    // The game saves most natural rocks and rock chunks as part of the map, so a reference to one
+    // can't be resolved after loading. Its cell still can.
+    private static LocalTargetInfo SavedTarget(LocalTargetInfo target) =>
+        target.HasThing
+        && Find.Maps.Any(m => m.compressor?.compressibilityDecider != null)
+        && target.Thing.IsSaveCompressible()
+            ? target.Cell
+            : target;
 }
